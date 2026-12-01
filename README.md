@@ -42,6 +42,10 @@ through. The maker's manual always wins over these lists.
 > now: it knows those instruments in detail and has made real recordings with
 > testers. This tool is for everything else, and may take over the X-Rite
 > instruments once it has proven itself on real hardware.
+>
+> **An X-Rite i1iSis?** See the
+> [i1iSis quick start](docs/xrite-i1isis-quick-start.md): what ChromIQ already
+> does with it, which tool to record with, and how, also on an older Mac.
 
 ---
 
