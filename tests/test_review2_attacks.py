@@ -32,43 +32,44 @@ def test_sb1_a1_keyboard_at_the_seeded_address_is_held_back(tmp_path):
     assert "HELD BACK" in lines and "GOOD" not in lines
 
 
-def test_sb1_keystrokes_are_dropped_even_when_the_owner_keeps_an_undescribed_device(tmp_path):
+def test_sb1_an_old_yes_keeps_nothing_any_more(tmp_path):
+    """2.0.2: a yes from the owner proves nothing about whose traffic it is."""
     w = UsbmonWriter()
     w.bulk_in(3, 0x81, KEY, xfer=XFER_INT)
     w.bulk_out(3, 0x02, b"MEASURE\r")
-    w.bulk_in(3, 0x81, b"\x01\x10\x80", xfer=XFER_INT)          # mouse-shaped
-    zp, man, _st = make_zip(tmp_path, [("x", w)],
-                            usb_sel(addresses=[[1, 3]], allow_undescribed=True))
-    rec = records_of(zp)
-    assert KEY not in rec and b"MEASURE\r" in rec and b"\x01\x10\x80" not in rec
+    zp, man, st = make_zip(tmp_path, [("x", w)],
+                           usb_sel(addresses=[[1, 3]], allow_undescribed=True))
+    rec = everything(zp)
+    assert KEY not in rec and b"MEASURE\r" not in rec
+    assert man["blocks_recorded"] == []
+    assert "unplug the instrument, wait 3 seconds" in " ".join(
+        package.check_lines(st["blocks"][0]["check"], "usb"))
 
 
-def test_sb1_the_owner_is_shown_what_it_looks_like_and_the_check_says_so(tmp_path):
+def test_sb1_nobody_is_asked_and_no_byte_of_it_is_shown_or_written(tmp_path):
     from test_session_flow import make_env, ANSWERS_USB
+    from chromiq_probe import discovery
 
     def rec(stem):
         w = UsbmonWriter()
         w.bulk_out(3, 0x02, b"MEASURE\r")
         w.bulk_in(3, 0x81, KEY, xfer=XFER_INT)
         return w
-    from chromiq_probe import discovery
     inst = discovery.UsbDevice(VID, PID, "Spectro One", "Maker", address=(1, 3),
                                port_path="1-2")
     env = make_env(make=rec, devices=[[], [inst]])
-    answers = list(ANSWERS_USB)
-    answers.insert(answers.index("the program showed the model") + 2, "y")   # keep? yes
-    ui = Scripted(answers)
-    code = cli.main(["--type", "handheld", "--short", "--folder", str(tmp_path), "--no-pause"],
-                    ui=ui, env=env)
-    assert code == 0, ui.text()
-    assert "no USB description of the device there" in ui.text()
-    zp = [p for p in tmp_path.iterdir() if p.name.startswith("SEND-THIS")][0]
-    rec_bytes = records_of(zp)
-    assert b"MEASURE\r" in rec_bytes and KEY not in rec_bytes
-    man = json.loads(zipfile.ZipFile(zp).read("manifest.json"))
-    assert man["kept_without_description"]
-    res = check.check_zip(str(zp), ids={})
-    assert res["warnings"] and "LOOK AT THIS FIRST" in check.render(res, str(zp))
+    ui = Scripted(list(ANSWERS_USB))
+    cli.main(["--type", "handheld", "--short", "--folder", str(tmp_path), "--no-pause"],
+             ui=ui, env=env)
+    text = ui.text()
+    assert "Keep them?" not in text and "HELD BACK" in text
+    assert "FIRST, so that the recording can identify your instrument" in text
+    for folder, _d, files in os.walk(tmp_path):
+        for f in files:
+            blob = open(os.path.join(folder, f), "rb").read()
+            for x in (KEY, b"MEASURE\r"):
+                assert x not in blob and x.hex().encode() not in blob, f
+    assert KEY.hex() not in text
 
 
 def test_sb1_import_never_uses_this_computers_addresses(tmp_path):
@@ -98,9 +99,9 @@ def test_sb1_import_never_uses_this_computers_addresses(tmp_path):
 
 def test_sb1_check_flags_key_reports_at_an_undescribed_address(tmp_path):
     w = UsbmonWriter()
-    w.bulk_out(3, 0x02, b"DATA")
-    zp, _m, _s = make_zip(tmp_path, [("x", w)], usb_sel(addresses=[[1, 3]],
-                                                       allow_undescribed=True))
+    w.describe(4, VID, PID, EPS)
+    w.bulk_out(4, 0x02, b"DATA")
+    zp, _m, _s = make_zip(tmp_path, [("x", w)], usb_sel(addresses=[[1, 3]]))
     bad = tmp_path / "bad.zip"
     k = UsbmonWriter()
     k.bulk_in(3, 0x81, KEY, xfer=XFER_INT)
@@ -344,53 +345,28 @@ def test_r1_ipv6_text_rules_only_in_readable_network_text():
     assert b"fe80::2c0:eeff:fe11:2233" not in out
 
 
-# ---- re-check R-2: a device kept without a description ---------------------------------
+# ---- re-check R-2: a keyboard that took over the address -------------------------------
 
-def test_r2_report_id_and_nkro_keyboards_are_left_out_after_a_yes(tmp_path):
-    w = UsbmonWriter()
-    w.bulk_out(3, 0x02, b"MEASURE\r")
+def test_r2_report_id_and_nkro_keyboards_are_left_out(tmp_path):
     rid = b"\x01" + KEY                                     # report id + boot report
     nkro = b"\x00\x00\x00\x00\x08" + b"\x00" * 11             # 16-byte key bitmap
-    w.bulk_in(3, 0x81, rid, xfer=XFER_INT)
-    w.bulk_in(3, 0x81, nkro, xfer=XFER_INT)
-    w.bulk_in(3, 0x81, KEY, xfer=XFER_INT)
-    for hid in (False, True):
-        d = tmp_path / str(hid)
+    for iclass in (0xFF, 3):
+        w = UsbmonWriter()
+        w.describe(3, VID, PID, [(0x81, 3), (0x02, 2)], iclass=iclass)
+        w.bulk_out(3, 0x02, b"MEASURE\r")
+        for p in (rid, nkro, KEY):
+            w.bulk_in(3, 0x81, p, xfer=XFER_INT)
+        d = tmp_path / str(iclass)
         d.mkdir()
-        sel = usb_sel(addresses=[[1, 3]], allow_undescribed=True,
-                      **({"interfaces": [[3, 0, 0]]} if hid else {}))
-        zp, _m, st = make_zip(d, [("x", w)], sel)
+        zp, _m, st = make_zip(d, [("x", w)], usb_sel(addresses=[[1, 3]]))
         from chromiq_probe import capture, usb
         with zipfile.ZipFile(zp) as z:
             cap = capture.read_capture_bytes(z.read("recordings/B1-x.pcap"))
         payloads = [usb.record_info(cap.linktype, r)[3] for _t, r in cap.records]
-        assert rid not in payloads and nkro not in payloads and KEY not in payloads, hid
+        assert rid not in payloads and nkro not in payloads and KEY not in payloads
         assert b"MEASURE\r" in payloads
-        assert "small reports were left out" in " ".join(
+        assert "small messages that look like typed keys" in " ".join(
             package.check_lines(st["blocks"][0]["check"], "usb"))
-
-
-def test_r2_the_question_is_honest_and_shows_the_system_class(tmp_path):
-    from test_session_flow import make_env, ANSWERS_USB
-    from chromiq_probe import discovery
-
-    def rec(stem):
-        w = UsbmonWriter()
-        w.bulk_out(3, 0x02, b"MEASURE\r")
-        return w
-    inst = discovery.UsbDevice(VID, PID, "Spectro One", "Maker", address=(1, 3),
-                               port_path="1-2", interfaces=[(0xFF, 0, 0)])
-    env = make_env(make=rec, devices=[[], [inst]])
-    answers = list(ANSWERS_USB)
-    answers.insert(answers.index("the program showed the model") + 2, "")      # no
-    ui = Scripted(answers)
-    cli.main(["--type", "handheld", "--short", "--folder", str(tmp_path), "--no-pause"], ui=ui,
-             env=env)
-    t = ui.text()
-    assert "always" not in t.split("This is what they look like")[1].split("Keep them?")[0]
-    assert "no USB keyboard or mouse is plugged into the same computer port group" in t
-    assert "vendor-specific" in t
-    assert "FIRST, so that the recording can identify your instrument" in t
 
 
 def test_r2_after_a_replug_in_the_recording_no_question_comes_up(tmp_path):

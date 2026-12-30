@@ -27,7 +27,7 @@ import shutil
 import threading
 import time
 
-from . import VERSION, discovery, known, package, recorders, sessions
+from . import VERSION, discovery, known, package, recorders, sessions, usb
 from .console import StopSession
 
 SAFETY = ("This tool only LISTENS. It never sends anything to your instrument or to any "
@@ -468,11 +468,11 @@ def record_block(ui, env, session: Session, recorder, b: dict, label: str) -> di
     ui.say("")
     ui.say("RECORDING. Do the steps above now.")
     devs = st["selection"].get("devices", []) if st["selection"]["transport"] == "usb" else []
-    if any(d.get("addresses") for d in devs) and not st.get("described_seen") and \
-            not isinstance(recorder, recorders.FileRecorder):
-        # Linux writes no description of a device that was plugged in before the
-        # recording started; one replug puts it into the recording, so the tool can
-        # identify the instrument (review 2 re-check, R-2)
+    if any(d.get("addresses") or d.get("location") is not None for d in devs) and \
+            not st.get("described_seen") and not isinstance(recorder, recorders.FileRecorder):
+        # Linux and macOS write no description of a device that was plugged in before
+        # the recording started; one replug puts it into the recording, so the tool can
+        # identify the instrument. Without it nothing is kept.
         ui.say("FIRST, so that the recording can identify your instrument: unplug its USB "
                "cable now, wait 3 seconds, plug it in again (into the same port), and wait "
                "until the program sees it again. Type  plugged  and press Enter when done. "
@@ -561,7 +561,7 @@ def check_and_tidy(ui, session: Session, b: dict, entry: dict, ask=True) -> None
     """Filter the block's full recordings into kept files, ask what only the
     owner can answer, then delete the full recordings."""
     st = session.state
-    sel = package.zip_selection(st)
+    sel = usb.with_memory(package.zip_selection(st), st.get("usb_memory"))
     raw_paths = [os.path.join(session.full, f) for f in entry.get("raw", [])]
     for k in entry.get("kept", []):
         _remove(os.path.join(session.kept, k))
@@ -582,41 +582,12 @@ def check_and_tidy(ui, session: Session, b: dict, entry: dict, ask=True) -> None
                 _remove(os.path.join(session.kept, k))
             check = package.process_take(raw_paths, package.zip_selection(st), session.kept,
                                          entry["stem"], follow=bool(b.get("disconnects")))
-    if ask and check.get("undescribed"):
-        for u in check["undescribed"]:
-            dev = next((d for d in st["selection"].get("devices", [])
-                        if (d.get("name") or "") == u["device"]), {})
-            kinds = sorted({known.CLASS_NAME.get(c, f"class {c}")
-                            for c, _s, _p in (tuple(x) for x in dev.get("interfaces") or [])})
-            ui.say("")
-            ui.say(f"The recording holds {u['records']} records at the address where the "
-                   f"system saw {u['device']}"
-                   + (f" (the system lists it as: {', '.join(kinds)})" if kinds else "")
-                   + ", but no USB description of the device there, so the tool cannot prove "
-                   "they are your instrument's. This is what they look like:")
-            for k, v in u["by_endpoint"].items():
-                ui.say(f"    {k}: {v}")
-            for ex in u["examples"]:
-                ui.say(f"    first bytes: {ex}")
-            ui.say("Standard keyboard and mouse reports, and other small reports shaped like "
-                   "them, are left out in any case, but not every keyboard's reports can be "
-                   "recognised. Answer yes only if this is your instrument and no USB keyboard "
-                   "or mouse is plugged into the same computer port group. If you are unsure, "
-                   "answer no, and plug the instrument in again after the recording has "
-                   "started: then the recording holds its description and this question does "
-                   "not come up.")
-            if _yes(ui, "  Are these your instrument's? Keep them?"):
-                for d in st["selection"].get("devices", []):
-                    if (d.get("name") or "") == u["device"]:
-                        d["allow_undescribed"] = True
-                st.setdefault("kept_without_description", [])
-                if u["device"] not in st["kept_without_description"]:
-                    st["kept_without_description"].append(u["device"])
-        if st.get("kept_without_description"):
-            for k in check["kept_files"]:
-                _remove(os.path.join(session.kept, k))
-            check = package.process_take(raw_paths, package.zip_selection(st), session.kept,
-                                         entry["stem"], follow=bool(b.get("disconnects")))
+    # what this block proved, and what it showed never to be an instrument, holds
+    # for the rest of the session (numbers only)
+    entry["refused_before"] = list(st.get("usb_memory", {}).get("refused", []))
+    usb.merge_memory(st.setdefault("usb_memory", {}), check)
+    for k in ("proven", "refused_keys"):
+        check.pop(k, None)
     entry["kept"] = check.pop("kept_files")
     entry["check"] = {k: v for k, v in check.items() if k != "unreadable"}
     if entry["status"] == "recorded" and not entry["kept"]:
@@ -694,7 +665,10 @@ def run_blocks(ui, env, session: Session, recorder, data: dict, short: bool) -> 
             ui.say("")
             _safe_check(ui, session, b, entry)
             c = entry.get("check", {})
-            if c.get("kept") and not c.get("undescribed"):
+            if c.get("kept") and all(
+                    any((p["vid"], p["pid"]) == (d["vid"], d["pid"])
+                        for p in st.get("usb_memory", {}).get("proven", []))
+                    for d in st["selection"].get("devices", [])):
                 st["described_seen"] = True
             if entry["status"] == "failed":
                 ui.say("This block is marked as failed. Please record it again (r).")
@@ -726,7 +700,7 @@ def _safe_check(ui, session, b, entry, ask=True):
         raise
     except BaseException as exc:                          # noqa: BLE001
         entry["status"] = "check failed"
-        entry["check_error"] = repr(exc)[:300]
+        entry["check_error"] = type(exc).__name__
         ui.say(f"The check of this block failed ({type(exc).__name__}). Its recording is kept "
                "in your private folder, and the next start of the tool will try again.")
     finally:
@@ -761,13 +735,13 @@ def tidy_leftovers(ui, private_root: str) -> None:
                "Terminal:  sudo ifconfig <name> down  for each of them.")
         recorders.clear_marker("xhc")
     root = os.path.join(private_root, "raw")
-    if not os.path.isdir(root):
+    if not os.path.isdir(root) or recorders.is_link(root):
         return
     removed = rescued = 0
     for name in sorted(os.listdir(root)):
         folder = os.path.join(root, name)
-        if not os.path.isdir(folder):
-            continue
+        if not os.path.isdir(folder) or recorders.is_link(folder):
+            continue                             # never follow a link out of our folder
         try:
             with open(os.path.join(folder, "owner.pid"), encoding="utf-8") as fh:
                 if recorders.pid_alive(int(fh.read().strip() or 0)):
@@ -892,7 +866,9 @@ def guided(ui, env=None, base: str = ".", args=None) -> int:
                 ui.say("")
                 ui.say("Your instrument's serial number is part of the conversation (the "
                        "program reads it every time). It identifies the instrument, not you. "
-                       "By default it is replaced by a placeholder in the zip.")
+                       "By default it is replaced by a placeholder in the zip, in the "
+                       "USB description and wherever the same number stands in one piece. The "
+                       "instrument's own messages may still hold it in another form.")
                 state["keep_serial"] = _yes(ui, "  Keep the real serial number in the zip?")
             session = Session(base, state, env.private_root())
         ready = env.readiness(sel["transport"])
@@ -1007,6 +983,8 @@ def finish(ui, session: Session, recorder=None) -> int:
     manifest = package.build_zip(st, session.dir, None, zip_path)
     ui.say("")
     ui.say("=" * 70)
+    for line in package.gate_lines(manifest):
+        ui.say(line)
     ui.say(f"Done. The file to send is:\n  {zip_path}")
     ui.say("")
     ui.say("Recorded: " + (", ".join(manifest["blocks_recorded"]) or "none") + ".")

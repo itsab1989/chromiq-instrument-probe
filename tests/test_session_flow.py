@@ -139,7 +139,7 @@ def test_usb_session_makes_a_clean_zip(tmp_path):
     assert manifest["blocks_recorded"] == ["H01", "H03"]
     assert manifest["blocks_skipped"] == ["H02"]
     assert "H04" in manifest["essential_missing"] and "Q1" in manifest["essential_missing"]
-    assert manifest["instrument_serial"] == "replaced by a placeholder"
+    assert manifest["instrument_serial"].startswith("replaced by a placeholder in the USB")
     h01 = [b for b in session["blocks"] if b["id"] == "H01"][0]
     assert h01["marks"][0]["text"] == "the program showed the model"
     assert h01["notes"] == "it found it by itself"

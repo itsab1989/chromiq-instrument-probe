@@ -1,5 +1,35 @@
 # Changelog
 
+## v2.0.2 (not released yet)
+
+**Privacy fixes. Please use this version instead of 2.0.0 and 2.0.1.** A review
+with made-up recordings found cases in which something that is not your
+instrument's could reach the zip:
+
+- **Fixed: a keyboard, a mouse or a disk chosen by mistake as the instrument was
+  recorded.** With a keyboard, that was everything typed during the blocks.
+- **Fixed: a device plugged in while a block recorded on Windows** could be
+  mixed up with other devices whose address the recorder did not know, and
+  their traffic was then kept too.
+- **Fixed: the first bytes of traffic the tool was unsure about** were written
+  into `session.json`, also when you said no.
+- Fixed: damaged records were kept unchecked, a name typed as a block's label or
+  a folder name in an error message was not replaced, and the unfinished file of
+  a recorder that had stopped stayed on the computer until the next start.
+- **New: one gate for Windows, macOS and Linux, used after each block and once
+  more right before the zip is made.** Only what positively belongs to the
+  chosen instrument passes. The question "keep it although there is no
+  description?" is gone: such traffic is left out, and the tool says what to do.
+- The texts now say plainly that a serial number inside the instrument's own
+  messages may remain.
+
+**If you made a zip with 2.0.0 or 2.0.1 and still have its session folder,**
+`--remake probe-session-<date>` makes it again through the new gate. If you have
+already posted one, please run `--check` of this version on it.
+
+Tested with made-up recordings and older recordings of real X-Rite instruments
+only, on a Mac. This version has not been run on a real Windows computer.
+
 ## v2.0.1 (2026-11-22)
 
 From the first real run of 2.0.0, on a Mac:

@@ -57,25 +57,27 @@ def usb_sel(**dev):
 
 # ---- B5: the serial number ----------------------------------------------------
 
-def test_b5_u1_serial_in_a_block_before_the_descriptor(tmp_path):
+def test_b5_u1_serial_in_a_block_without_its_descriptor(tmp_path):
     w1 = UsbmonWriter()
+    w1.describe(3, VID, PID, EPS, serial="")
     w1.bulk_out(3, 0x02, b"GETSN\r")
     w1.bulk_in(3, 0x81, b"SN=" + SER.encode() + b"\r")
     w2 = UsbmonWriter()
     w2.describe(3, VID, PID, EPS, serial=SER)
     w2.bulk_in(3, 0x81, b"SN=" + SER.encode() + b"\r")
     zp, man, _st = make_zip(tmp_path, [("first", w1), ("replug", w2)],
-                            usb_sel(addresses=[[1, 3]], allow_undescribed=True))
+                            usb_sel(addresses=[[1, 3]]))
     blob = everything(zp)
     assert SER.encode() not in blob and SER.encode("utf-16-le") not in blob
-    assert man["instrument_serial"] == "replaced by a placeholder"
+    assert b"GETSN" in blob
+    assert man["instrument_serial"].startswith("replaced by a placeholder in the USB desc")
 
 
 def test_b5_u1b_no_descriptor_serial_from_the_system_list(tmp_path):
     w = UsbmonWriter()
+    w.describe(3, VID, PID, EPS, serial="")
     w.bulk_in(3, 0x81, b"SN=" + SER.encode() + b"\r")
-    zp, man, _st = make_zip(tmp_path, [("first", w)], usb_sel(addresses=[[1, 3]], serial=SER,
-                                                              allow_undescribed=True))
+    zp, man, _st = make_zip(tmp_path, [("first", w)], usb_sel(addresses=[[1, 3]], serial=SER))
     assert SER.encode() not in everything(zp)
     src = json.dumps(man["identifiers_replaced"])
     assert "the system's device list" in src
@@ -85,9 +87,9 @@ def test_b5_u1b_no_descriptor_serial_from_the_system_list(tmp_path):
 
 def test_b5_without_any_known_serial_the_manifest_says_so(tmp_path):
     w = UsbmonWriter()
+    w.describe(3, VID, PID, EPS, serial="")
     w.bulk_in(3, 0x81, b"DATA")
-    _zp, man, _st = make_zip(tmp_path, [("x", w)], usb_sel(addresses=[[1, 3]],
-                                                            allow_undescribed=True))
+    _zp, man, _st = make_zip(tmp_path, [("x", w)], usb_sel(addresses=[[1, 3]]))
     assert man["instrument_serial"] == "no serial number was known to the tool"
 
 
@@ -136,6 +138,8 @@ def test_b6_the_choice_asks_to_unplug_an_identical_unit(tmp_path):
 
 def test_b6_darwin_second_unit_left_out_by_location(tmp_path):
     d = DarwinWriter({3: (VID, PID, 0x01100000), 4: (VID, PID, 0x01200000)})
+    d.describe(3, VID, PID, EPS)
+    d.describe(4, VID, PID, EPS)
     d.bulk_in(3, 0x81, b"MINE")
     d.bulk_in(4, 0x81, b"OTHER-UNIT")
     zp, _m, _s = make_zip(tmp_path, [("x", d)], usb_sel(location=0x01100000))

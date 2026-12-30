@@ -31,7 +31,7 @@ One ordered list per kind of instrument, a 20-minute short set for each (with
 at least one untidy ending), and the same lists are what the tool walks you
 through. The maker's manual always wins over these lists.
 
-> **Status of version 2.0.1: built and tested with made-up recordings only.
+> **Status of version 2.0.2: built and tested with made-up recordings only.
 > It has not yet been run with a real instrument on any system.** If you try
 > it, you are among the first, and a report of what happened (good or bad)
 > helps as much as a recording.
@@ -64,22 +64,22 @@ and every attack is a test that checks the bytes of the zip.
   it starts (the same read-only question Windows asks when you plug a device
   in), so that the recording can tell the devices apart.
 - **It keeps only your instrument's traffic.** Every record is judged before
-  anything is written into the zip: a USB disk, other computers on the
-  network, your router and your web pages are left out; so is a USB device
-  that the recording itself describes as something else (a keyboard, a hub).
-  Standard keyboard and mouse reports are left out. When the recording cannot
+  anything is kept, and once more right before the zip is made: other computers
+  on the network, your router and your web pages are left out. On USB only
+  records pass that positively belong to your instrument: the recording (or an
+  earlier block of the same session) must hold its complete USB description,
+  it must not be a keyboard, a mouse, a disk or a hub, also when you chose it
+  by mistake, and the record itself must not be damaged. Small messages that
+  look like typed keys are left out as well. An address where a keyboard was
+  seen once is not used again in that session. Whatever is unclear is left
+  out, counted and explained in a plain sentence. When the recording cannot
   tell your instrument from another device with the same USB numbers, the
   tool keeps neither and says so; two copies with the same serial number are
   told apart on Linux by the port your instrument is plugged into (only that
-  one is kept), elsewhere neither is kept. When the recording holds no
-  description of the device at your instrument's address (on Linux when it
-  was plugged in before the recording; the tool therefore asks you to plug it
-  in again once while the first block records), the tool shows you what that
-  traffic looks like and keeps it only if you say yes. Then it also leaves
-  out every small report shaped like a keyboard's (and says how many), but
-  not every keyboard's reports can be recognised: say yes only if no USB
-  keyboard or mouse is plugged in near it. The zip and `--check` then name
-  that device.
+  one is kept), elsewhere neither is kept. Linux and macOS do not describe a
+  device that was plugged in before the recording started: there the tool asks
+  you to plug your instrument in again once while the first block records.
+  Without that nothing is kept.
 - **Your router is not recorded.** If the address you choose is your router
   (the computer's way to the internet), or an instrument reached through it,
   the tool refuses it with a plain sentence. If the tool cannot identify your
@@ -282,7 +282,9 @@ release.
    lists your computer already keeps; it sends nothing to find it). You can
    also type the address (IPv4, for example 192.168.1.50).
 3. It says exactly what will be kept, and asks whether your instrument's
-   serial number may stay in the zip (by default it is replaced).
+   serial number may stay in the zip. By default it is replaced in the USB
+   description and wherever the same number stands in one piece; the
+   instrument's own messages may still hold it in another form (see below).
 4. You choose all blocks, or only the short set (about 20 minutes).
 5. **Block by block:** the tool shows what to do in the maker's program, one
    action per line. Press Enter to start recording, do the steps, then type
@@ -297,9 +299,8 @@ release.
    after a restart, and this computer then talks to it on the instrument's
    port, the tool shows you that evidence and asks whether it is yours (the
    answer "no" is the default); only then is that address kept. If the
-   recording holds no USB description of the device at your instrument's
-   address, the tool shows you what that traffic looks like and asks before
-   keeping it. `s` skips a block, `r` records it again, `q` finishes.
+   recording holds no complete USB description of your instrument, nothing of it
+   is kept, and the tool tells you how to record the block again. `s` skips a block, `r` records it again, `q` finishes.
 6. At the end it makes `SEND-THIS-<date>.zip` next to the tool.
 
 You can stop at any time (`q`, Ctrl-C, or closing the window): everything you
@@ -362,22 +363,22 @@ placeholder of the same length, so the recordings can still be read):
   can see it;
 - **what the tool cannot know**: an identifier it has not been told and that
   does not appear in a standard field, for example a serial number the
-  instrument sends in its own binary format; a name split across two network
-  messages; a value shorter than 4 characters inside the data (a user name of
+  instrument sends in its own binary format; a serial number or a name split
+  over two messages; a value shorter than 4 characters inside the data (a user name of
   2 or 3 letters), which `--check` cannot search for either.
 
 **Never in it:** the full recordings (deleted after each block, see above),
 and nothing of other devices, other computers or the internet.
 
-**What the tool cannot tell apart, honestly:** on USB, a device that sits at
-your instrument's address and has the same endpoints, when the recording
-holds no description of it, looks like the instrument. So while you record,
+**What the tool cannot tell apart, honestly:** on USB, a device that takes
+over your instrument's address during a block, without a description of its own
+in the recording, looks like the instrument. That is rare. So while you record,
 please unplug every other USB device you can do without (disks, memory
 sticks, phones, printers, card readers, other serial adapters and radio
-sticks), and a USB keyboard too if you can: on Linux the tool cannot always
-tell it from the instrument (standard keyboard reports are left out, and you
-are asked before anything without a description is kept). Plug a device you pull
-out during a block back into **the same port**. On the network, only IPv4 is
+sticks), and a USB keyboard too if you can (messages that look like typed keys
+are left out, but not every keyboard's can be recognised). If your instrument
+sends its button as a key, that message is left out too, and the tool says so.
+Plug a device you pull out during a block back into **the same port**. On the network, only IPv4 is
 kept: an instrument's IPv6 traffic is left out and counted.
 
 ---
@@ -399,8 +400,8 @@ It does not trust the filter that made the zip. It:
 - shows the readable text inside the recordings: the first 200 pieces on
   screen, and **every one** in a file next to the zip
   (`check-<date>-strings.txt`; it holds only text from the zip itself);
-- puts anything kept without a USB description at the top, under "LOOK AT
-  THIS FIRST", and calls records that look like typed keys a problem.
+- names a device in an older zip (2.0.0 or 2.0.1) that was kept without a USB
+  description at the top, under "LOOK AT THIS FIRST", and calls records that look like typed keys a problem.
 
 If something there is private, make the zip again with
 `--remake probe-session-<date> --hide "that text"`. Exit code 0 means nothing

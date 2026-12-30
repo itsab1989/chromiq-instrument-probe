@@ -374,7 +374,8 @@ def scrub_text(text: str, mapper: Mapper, ids: dict | None = None,
     home = ids.get("home")
     if home:
         text = text.replace(home, "~")
-    text = re.sub(r"(?i)\b([A-Z]:\\+Users\\+)(?!Public\b)[^\\/\"'\r\n]+", r"\1USER", text)
+    text = re.sub(r"(?i)\b([A-Z]:\\+Users\\+)(?!Public\b)(?:[^\\/\"'\r\n]|'(?=\w))+", r"\1USER",
+                  text)                          # also a name with an apostrophe
     text = re.sub(r"(/Users/|/home/)(?!Shared\b)[^/\s\"']+", r"\1USER", text)
     for key in ("computer_name", "local_host", "host", "host_short", "user"):
         value = ids.get(key)

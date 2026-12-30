@@ -27,7 +27,7 @@ import re
 import zipfile
 
 from . import capture, net, privacy, usb
-from .package import filter_capture, transport_of
+from .package import gate_file, transport_of
 
 _PLACEHOLDER_NETS = privacy.PLACEHOLDER_NETS
 SHOW = 200
@@ -83,7 +83,7 @@ def local_secrets(zip_path: str, manifest: dict) -> dict:
 
 
 def _census(name: str, cap, sel: dict, problems: list, notes: list,
-            warnings: list = None) -> list:
+            warnings: list = None, proven: list = ()) -> list:
     """Every distinct device or host in one recording."""
     rows = []
     warnings = [] if warnings is None else warnings
@@ -104,10 +104,12 @@ def _census(name: str, cap, sel: dict, problems: list, notes: list,
         keyish = {}
         for _ts, d in cap.records:
             info = usb.record_info(cap.linktype, d)
-            if info and info[2] == 1 and info[1] & 0x80 and usb._looks_like_key_report(info[3]):
+            if info and info[2] == 1 and info[1] & 0x80 and usb._could_be_keys(info[3]):
                 keyish[info[0]] = keyish.get(info[0], 0) + 1
         for k in sorted(keys, key=str):
             ids = seen.get(k) or ({(k[1], k[2])} if k and k[0] == "mac" else set())
+            if not ids:                          # described in an earlier recording of the zip
+                ids = {(p["vid"], p["pid"]) for p in proven if tuple(p["key"]) == k}
             label = ", ".join(f"{v:04x}:{p:04x}" for v, p in sorted(ids)) or "no description"
             if not ids:
                 warnings.append(f"{name}: records at USB address {k} were kept WITHOUT a USB "
@@ -162,6 +164,7 @@ def check_zip(path: str, ids: dict | None = None, secrets: dict | None = None) -
             notes.append("The session folder was not found next to the zip, so the real "
                          "serial numbers and addresses could not be searched for.")
         needles = []
+        memory = {}
         for key in ("user", "host", "host_short", "home", "computer_name", "local_host"):
             v = ids.get(key)
             if v and len(v) >= 3:
@@ -196,8 +199,9 @@ def check_zip(path: str, ids: dict | None = None, secrets: dict | None = None) -
                     continue
                 if blob[:4] != b"\xd4\xc3\xb2\xa1":
                     problems.append(f"{n}: not written by this tool (it writes plain pcap).")
-                census += [f"{n}: {r}" for r in _census(n, cap, sel, problems, notes, warnings)]
-                res = filter_capture(cap, sel)
+                res = gate_file(capture.CaptureFile(blob=blob), sel, memory, [])
+                census += [f"{n}: {r}" for r in _census(n, cap, sel, problems, notes, warnings,
+                                                        memory.get("proven", []))]
                 foreign = len(cap.records) - len(res["keep"])
                 if res.get("ambiguous"):
                     problems.append(f"{n}: two devices with the same USB numbers (and the same "
@@ -213,9 +217,10 @@ def check_zip(path: str, ids: dict | None = None, secrets: dict | None = None) -
                     if not m.group(0).lower().replace("-", ":").startswith("02:00:00:00"):
                         problems.append(f"{n}: a MAC address is still in it.")
                         break
-    for d in manifest.get("kept_without_description", []):
-        warnings.append(f"You agreed to keep the traffic of {d} although the recording holds "
-                        "no USB description of it.")
+    for d in manifest.get("kept_without_description", []):        # zips of 2.0.0 and 2.0.1
+        warnings.append(f"The traffic of {d} was kept although the recording holds no USB "
+                        "description of it. Please make the zip again with this version "
+                        "(--remake).")
     if manifest.get("instrument_serial") == "kept, as you agreed":
         notes.append("You agreed to keep your instrument's serial number in this zip.")
     if manifest.get("encrypted_connections"):

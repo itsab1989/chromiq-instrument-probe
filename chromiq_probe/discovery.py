@@ -134,9 +134,28 @@ def linux_usb_devices(root: str = "/sys/bus/usb/devices") -> list:
 _WIN_ID = re.compile(r"USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&MI_\d+)?\\([^|\s]*)", re.I)
 
 
+_WIN_CLASS = re.compile(r"USB\\(?:DevClass|Class)_([0-9A-F]{2})&SubClass_([0-9A-F]{2})&Prot_"
+                        r"([0-9A-F]{2})", re.I)
+
+
+def _windows_interfaces(text: str) -> list:
+    """[(class, subclass, protocol)] from Windows' compatible ids."""
+    return sorted({(int(a, 16), int(b, 16), int(c, 16))
+                   for a, b, c in _WIN_CLASS.findall(text or "")})
+
+
 def parse_windows_pnp(text: str) -> list:
-    """Lines 'InstanceId|FriendlyName|Manufacturer' from PowerShell."""
-    seen, devices = set(), []
+    """Lines 'InstanceId|FriendlyName|Manufacturer[|compatible ids]' from
+    PowerShell. A device with several interfaces is listed once for itself and
+    once per interface ("&MI_00"): the interfaces' classes are given to the
+    device with the same numbers, so that a keyboard or a disk is recognised."""
+    seen, devices, parts_of = set(), [], {}
+    for line in (text or "").splitlines():
+        parts = line.strip().split("|")
+        m = _WIN_ID.match(parts[0])
+        if m and "&MI_" in parts[0].upper() and len(parts) > 3:
+            parts_of.setdefault((int(m.group(1), 16), int(m.group(2), 16)), set()).update(
+                _windows_interfaces(parts[3]))
     for line in (text or "").splitlines():
         parts = line.strip().split("|")
         m = _WIN_ID.match(parts[0]) if parts else None
@@ -149,13 +168,30 @@ def parse_windows_pnp(text: str) -> list:
         seen.add(parts[0])
         devices.append(UsbDevice(vid, pid, parts[1] if len(parts) > 1 else "",
                                  parts[2] if len(parts) > 2 else "", serial,
+                                 interfaces=_windows_interfaces(parts[3])
+                                 if len(parts) > 3 else (),
                                  instance=parts[0]))
+    for d in devices:
+        d.interfaces = sorted(set(d.interfaces) | parts_of.get((d.vid, d.pid), set()))
     return devices
 
 
-_PS_USB = ("Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+# Names are printed as UTF-8 (without this, PowerShell uses the console's old
+# code page and every name with an accent or an umlaut is garbled).
+PS_PREFIX = ("$ProgressPreference = 'SilentlyContinue'; "
+             "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }; ")
+
+_PS_USB = (PS_PREFIX + "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
            "Where-Object { $_.InstanceId -like 'USB\\VID_*' } | "
-           "ForEach-Object { $_.InstanceId + '|' + $_.FriendlyName + '|' + $_.Manufacturer }")
+           "ForEach-Object { $_.InstanceId + '|' + $_.FriendlyName + '|' + $_.Manufacturer "
+           "+ '|' + ($_.CompatibleID -join ';') }")
+
+
+def powershell(script: str) -> str:
+    ps = _sys32(r"WindowsPowerShell\v1.0\powershell.exe")
+    if not os.path.exists(ps):
+        return ""
+    return run([ps, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", script], timeout=60)
 
 
 def _sys32(name: str) -> str:
@@ -176,10 +212,7 @@ def usb_devices() -> list:
     if system == "Linux":
         return linux_usb_devices()
     if system == "Windows":
-        ps = _sys32(r"WindowsPowerShell\v1.0\powershell.exe")
-        if os.path.exists(ps):
-            return parse_windows_pnp(run([ps, "-NoProfile", "-NonInteractive", "-Command",
-                                          _PS_USB], timeout=60))
+        return parse_windows_pnp(powershell(_PS_USB))
     return []
 
 

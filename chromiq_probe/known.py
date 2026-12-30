@@ -88,9 +88,10 @@ def verdict(vid: int, pid: int, interfaces=()) -> str:
 
 def is_unsuitable(interfaces) -> str:
     """A reason why a device must not be chosen as the instrument, or ''."""
+    interfaces = [tuple(i) for i in interfaces]
     if any(c == 9 for c, _s, _p in interfaces):
         return "it is a USB hub"
-    if any(i in ((3, 1, 1), (3, 1, 2)) for i in interfaces):
+    if any(c == 3 and p in (1, 2) for c, _s, p in interfaces):
         return "it is a keyboard or a mouse"
     if any(c == 8 for c, _s, _p in interfaces):
         return "it is a disk or a memory stick"

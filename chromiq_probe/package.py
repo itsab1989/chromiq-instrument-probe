@@ -5,7 +5,10 @@ The order is the safety contract:
      and filtered (usb.filter_usb_stream, net.filter_net_stream); only the
      chosen instrument's records are written, into kept/<take>.pcap (0600);
      the runner then deletes the full recording;
-  2. for the zip, every identifier is collected FIRST, from every kept file
+  2. right before the zip is made, every kept file goes through the same gate
+     once more (gate_kept): what does not positively belong to the instrument is
+     left out and counted, also in a session an older version recorded;
+  2b. for the zip, every identifier is collected FIRST, from every kept file
      and from what the system's device list said (serial numbers), so that
      no take is written before a later take has revealed a serial;
   3. then every kept file is rewritten record by record with the identifiers
@@ -32,6 +35,24 @@ HONEST = ("The tool replaces what it knows: identifiers it was told (your --hide
           "the system's device list or the instruments' USB descriptions. It cannot know an "
           "identifier it has not been told and that does not appear in a standard field, "
           "for example a serial number the instrument sends in its own binary format.")
+
+
+SERIAL_REPLACED = ("replaced by a placeholder in the USB description, and wherever the same "
+                   "number stood in one piece in a message; the instrument's own messages may "
+                   "still hold it in another form or split over two messages")
+
+# What of the session's own notebook goes into the zip: named one by one, so that
+# something new can never slip in unseen.
+STATE_IN_THE_ZIP = ("tool", "stamp", "type", "session_id", "session_title", "selection",
+                    "verdict", "other_devices_count", "keep_serial", "environment", "blocks",
+                    "plan", "readiness", "recorder_kind", "recorder", "recorder_diag",
+                    "described_seen", "recorder_attached", "record_all_hubs")
+BLOCK_IN_THE_ZIP = ("id", "label", "status", "kept", "marks", "notes", "started", "ended", "stem",
+                    "check", "answers", "saved_file", "raw_kept_by_owner", "failure", "limit",
+                    "stopped_early", "check_error")
+CHECK_IN_THE_ZIP = ("files", "records", "kept", "dropped", "others", "only_descriptions",
+                    "all_zero", "refused", "ambiguous", "per_device", "notes", "commands",
+                    "answers", "under_hub_address")
 
 
 def transport_of(linktype: int) -> str | None:
@@ -96,8 +117,8 @@ def process_take(raw_paths: list, selection: dict, kept_dir: str, stem: str,
     out = {"files": 0, "records": 0, "kept": 0, "dropped": {}, "others": {}, "unreadable": [],
            "only_descriptions": False, "all_zero": False, "refused": "", "ambiguous": [],
            "new_addresses": [], "per_device": {}, "serials": [], "notes": [], "undescribed": [],
-           "unproven_addresses": [],
-           "commands": 0, "answers": 0, "kept_files": []}
+           "unproven_addresses": [], "proven": [], "refused_keys": [],
+           "commands": 0, "answers": 0, "kept_files": [], "under_hub_address": 0}
     for n, p in enumerate(raw_paths):
         kept_path = os.path.join(kept_dir, f"{stem}" + (f"-{n + 1}" if n else "") + ".pcap")
         writer = {}
@@ -118,11 +139,12 @@ def process_take(raw_paths: list, selection: dict, kept_dir: str, stem: str,
         out["files"] += 1
         out["records"] += res.get("records", 0)
         out["kept"] += len(res["keep"])
+        out["under_hub_address"] += res.get("under_hub_address", 0)
         for key in ("dropped", "others", "per_device"):
             for k, v in res.get(key, {}).items():
                 out[key][k] = out[key].get(k, 0) + v
         for key in ("ambiguous", "new_addresses", "serials", "notes", "undescribed",
-                    "unproven_addresses"):
+                    "unproven_addresses", "proven", "refused_keys"):
             for v in res.get(key, []):
                 if v not in out[key]:
                     out[key].append(v)
@@ -160,6 +182,52 @@ def _content_counts(out: dict, kept_dir: str, selection: dict) -> None:
     out["all_zero"] = any_data and zero_data
 
 
+def _address_hints(c: dict, lines: list) -> None:
+    """Two things real Windows recordings showed (counts only, nothing is kept)."""
+    if not c["kept"] or c["only_descriptions"]:
+        if c.get("under_hub_address"):
+            lines.append(f"A CLUE: {c['under_hub_address']} messages travelled under the address "
+                         "of a USB hub, where a hub sends nothing. Windows may have given your "
+                         "instrument a new address that the recorder does not know. Unplug it, "
+                         "wait 5 seconds, plug it in again, and record this block again.")
+        if c["dropped"].get(usb.UNKNOWN_ADDRESS):
+            lines.append("A CLUE: a device was being connected while the recording ran, and the "
+                         "recorder did not know its address yet. If that was your instrument, "
+                         "leave it plugged in now and record this block again.")
+
+
+def _gate_reasons(c: dict, lines: list) -> None:
+    """One plain sentence for every reason of the gate (never contents)."""
+    d = c["dropped"]
+    if d.get(usb.CHOSEN_IS_KEYBOARD):
+        lines.append(f"LEFT OUT: {d[usb.CHOSEN_IS_KEYBOARD]} records, because the device you "
+                     "chose says it is a keyboard or a mouse. The tool never keeps those, so "
+                     "that nothing you type can be sent. If you chose the wrong device, please "
+                     "start again and choose your instrument. If it really is your instrument "
+                     "(some send their button as a key), please tell us: this version cannot "
+                     "record it.")
+    if d.get(usb.CHOSEN_IS_OTHER):
+        lines.append(f"LEFT OUT: {d[usb.CHOSEN_IS_OTHER]} records, because the device you chose "
+                     "says it is a disk or a USB hub. If you chose the wrong device, please "
+                     "start again and choose your instrument.")
+    if d.get(usb.WAS_KEYBOARD):
+        lines.append(f"LEFT OUT: {d[usb.WAS_KEYBOARD]} records, because a keyboard, a mouse, a "
+                     "disk or a hub was seen at the same USB address earlier in this session. "
+                     "Please plug your instrument into another USB port and record this block "
+                     "again.")
+    if d.get(usb.NOT_PROVEN):
+        lines.append(f"LEFT OUT: {d[usb.NOT_PROVEN]} records, because the recording does not hold "
+                     "the complete USB description of the device, so the tool cannot be sure "
+                     "it is your instrument. Please record this block again, and while it "
+                     "records unplug the instrument, wait 3 seconds and plug it in again.")
+    if d.get(usb.BROKEN):
+        lines.append(f"LEFT OUT: {d[usb.BROKEN]} damaged records that the tool could not check.")
+    if d.get(usb.KEYS):
+        lines.append(f"LEFT OUT: {d[usb.KEYS]} small messages that look like typed keys, to be "
+                     "safe. If your instrument sends such messages itself (for example for its "
+                     "button), please tell us that this line appeared.")
+
+
 def check_lines(c: dict, transport: str) -> list:
     """Plain sentences for the owner after a take."""
     if c.get("refused"):
@@ -182,7 +250,9 @@ def check_lines(c: dict, transport: str) -> list:
         lines.append(f"HELD BACK: {u['records']} records at the address where the system saw "
                      f"{u['device']}, but the recording itself holds no description of the "
                      "device there, so the tool cannot be sure it is your instrument (it could "
-                     "be, for example, a keyboard). They are not kept unless you say so.")
+                     "be, for example, a keyboard). They were left out. To record them: record "
+                     "this block again, and while it records unplug the instrument, wait 3 "
+                     "seconds and plug it into the same port again.")
     if not c["kept"]:
         lines.append(f"KEPT NOTHING: the recording holds {c['records']} {what} records, but "
                      "none of them could be attributed to your instrument, so nothing of this "
@@ -190,6 +260,8 @@ def check_lines(c: dict, transport: str) -> list:
         if c["others"]:
             lines.append("Seen instead (counts only): " + ", ".join(
                 f"{n} from {k}" for k, n in sorted(c["others"].items())) + ".")
+        _address_hints(c, lines)
+        _gate_reasons(c, lines)
         lines.append("Please check that the program really talked to the instrument in this "
                      "block, and that you chose the right device at the start.")
         return lines
@@ -210,15 +282,10 @@ def check_lines(c: dict, transport: str) -> list:
     if c["all_zero"]:
         lines.append("WARNING: every data byte in this block is zero. That has been seen on "
                      "Apple Silicon Macs; such a recording cannot show the commands.")
+    _address_hints(c, lines)
+    _gate_reasons(c, lines)
     for n in c.get("notes", []):
         lines.append("Note: " + n + ".")
-    small = c["dropped"].get("small reports that could be a keyboard's (the device could not "
-                             "be identified)")
-    if small:
-        lines.append(f"Note: {small} small reports were left out because the device could not "
-                     "be identified and they could be a keyboard's typed keys. If they were "
-                     "your instrument's, record the block again and plug the instrument in "
-                     "AFTER the recording has started, so that its description is in it.")
     v6 = c["dropped"].get("the instrument's IPv6 traffic (this version keeps IPv4 only)")
     if v6:
         lines.append(f"Note: {v6} records of your instrument used IPv6; this version keeps "
@@ -243,8 +310,8 @@ def _sanitised_selection(sel: dict, mapper) -> dict:
     if "macs" in out:
         out["macs"] = [net.mac_text(mapper.mac(net.parse_mac(m))) for m in out["macs"]]
     if "devices" in out:
-        out["devices"] = [{k: v for k, v in d.items() if k not in ("serial", "port_path",
-                                                                   "instance")}
+        out["devices"] = [{k: v for k, v in d.items() if k in ("vid", "pid", "name", "location",
+                                                               "interfaces", "endpoints")}
                           for d in out["devices"]]
     return out
 
@@ -262,9 +329,79 @@ def kept_entries(state: dict):
             yield b, name
 
 
+def gate_file(cf, sel: dict, memory: dict, refused: list, sink=None) -> dict:
+    """The gate for one kept recording: only what positively belongs to the
+    chosen instrument passes. `memory` ({"proven": [...]}) collects the
+    descriptions seen so far in the recordings of this zip."""
+    if transport_of(cf.linktype) == "usb" and sel.get("transport") == "usb":
+        s = usb.gate_selection(cf.linktype, sel, memory.get("proven", []), refused)
+        res = usb.filter_usb_stream(cf.linktype, cf.records, s, sink, follow=True)
+        usb.merge_memory(memory, {"proven": res["proven"]})
+        return res
+    return filter_file(cf, sel, sink)
+
+
+def gate_kept(state: dict, kept_dir: str, session_dir: str) -> tuple:
+    """Right before the zip: every kept recording through the gate, into new files.
+    Returns ([(block, path or None, problem, records left out by reason)], temp paths)."""
+    sel = zip_selection(state)
+    memory = {}
+    out, temps = [], []
+    for n, (b, name) in enumerate(kept_entries(state)):
+        tmp = os.path.join(session_dir, f".gate-{n}.pcap")
+        writer = {}
+        try:
+            cf = capture.CaptureFile(os.path.join(kept_dir, name))
+
+            def sink(ts, d, _dev, cf=cf, tmp=tmp, writer=writer):
+                if "w" not in writer:
+                    temps.append(tmp)
+                    writer["w"] = capture.PcapWriter(tmp, cf.linktype)
+                writer["w"].write(ts, d)
+            res = gate_file(cf, sel, memory, b.get("refused_before", []), sink)
+        except (OSError, ValueError) as exc:
+            # the kind of error only: its text can hold a folder or a file name
+            out.append((b, None, f"could not be read ({type(exc).__name__})", {}))
+            continue
+        finally:
+            if "w" in writer:
+                writer["w"].close()
+        left = dict(res["dropped"])
+        for v in res["others"].values():
+            left["another device"] = left.get("another device", 0) + v
+        out.append((b, tmp if "w" in writer else None, "", left))
+    return out, temps
+
+
+def gate_lines(manifest: dict) -> list:
+    """What the last check left out, for the owner."""
+    total = {}
+    for r in manifest["recordings"]:
+        for k, v in (r.get("left_out_by_the_last_check") or {}).items():
+            total[k] = total.get(k, 0) + v
+    if not total:
+        return []
+    return ["The last check before the zip left out more, because it was not certain that it "
+            "belongs to your instrument: " + "; ".join(f"{v} records ({k})"
+                                                       for k, v in sorted(total.items())) + "."]
+
+
 def build_zip(state: dict, session_dir: str, full_dir: str | None, zip_path: str,
               ids: dict | None = None) -> dict:
     """Write the zip from the session's kept files; returns the manifest."""
+    gated, temps = gate_kept(state, os.path.join(session_dir, "kept"), session_dir)
+    try:
+        return _build_zip(state, session_dir, zip_path, ids, gated)
+    finally:
+        for p in temps:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def _build_zip(state: dict, session_dir: str, zip_path: str, ids: dict | None,
+               gated: list) -> dict:
     privacy.new_salt()
     mapper = privacy.Mapper()
     ids = privacy.computer_identifiers() if ids is None else ids
@@ -286,7 +423,6 @@ def build_zip(state: dict, session_dir: str, full_dir: str | None, zip_path: str
         sources.append({"what": "this computer's name, your user name and home folder",
                         "learned_from": "this computer"})
     sel = zip_selection(state)
-    kept_dir = os.path.join(session_dir, "kept")
     # pass 1: every identifier first
     serials = set()
     from_system = set()
@@ -297,12 +433,10 @@ def build_zip(state: dict, session_dir: str, full_dir: str | None, zip_path: str
         serials |= set(b.get("check", {}).get("serials", []))
     net_rw = {}
     from_recording = set()
-    for b, name in kept_entries(state):
-        path = os.path.join(kept_dir, name)
-        try:
-            cf = capture.CaptureFile(path)
-        except (OSError, ValueError):
+    for _b, path, _problem, _left in gated:
+        if path is None:
             continue
+        cf = capture.CaptureFile(path)
         if transport_of(cf.linktype) == "usb":
             from_recording |= set(usb.collect_serials(cf.linktype, cf.records()))
         else:
@@ -330,14 +464,20 @@ def build_zip(state: dict, session_dir: str, full_dir: str | None, zip_path: str
     encrypted_all = {}
     usb_rules = None
     used = set()
-    for b, name in kept_entries(state):
-        path = os.path.join(kept_dir, name)
-        try:
-            cf = capture.CaptureFile(path)
-        except (OSError, ValueError) as exc:
-            manifest_recs.append({"block": b["id"], "file": None, "problem": str(exc)})
+    passed = set()                      # blocks with something left after the gate
+    for b, path, problem, left in gated:
+        if path is None:
+            rec = {"block": b["id"], "file": None,
+                   "problem": problem or "nothing in it could be shown to be your instrument's"}
+            if left:
+                rec["left_out_by_the_last_check"] = left
+            manifest_recs.append(rec)
             continue
-        safe = re.sub(r"[^A-Za-z0-9-]", "-", f"{b['id']}-{b['label']}")[:60]
+        cf = capture.CaptureFile(path)
+        passed.add(id(b))
+        # a label can be typed by the owner: cleaned BEFORE it becomes a file name
+        label = privacy.scrub_text(str(b["label"]), mapper, ids, hide)
+        safe = re.sub(r"[^A-Za-z0-9-]", "-", f"{b['id']}-{label}")[:60]
         base = f"recordings/{safe}.pcap"
         k = 2
         while base in used:
@@ -359,27 +499,29 @@ def build_zip(state: dict, session_dir: str, full_dir: str | None, zip_path: str
         finally:
             w.close()
         files_out.append((base, tmp))
-        manifest_recs.append({"block": b["id"], "label": b["label"], "file": base,
+        manifest_recs.append({"block": b["id"], "label": label, "file": base,
                               "kept": w.count,
                               "format": capture.LINKTYPE_NAMES.get(cf.linktype, str(cf.linktype)),
                               "left_out": _left_out(b.get("check", {}))})
+        if left:
+            manifest_recs[-1]["left_out_by_the_last_check"] = left
     for rw in net_rw.values():
         encrypted_all.update(rw.encrypted)
-    clean_state = {k: v for k, v in state.items() if k not in ("hide", "confirmed_ips")}
-    clean_state["blocks"] = [{k: v for k, v in b.items() if k not in ("files",)}
+    clean_state = {k: v for k, v in state.items() if k in STATE_IN_THE_ZIP}
+    clean_state["blocks"] = [{k: v for k, v in b.items() if k in BLOCK_IN_THE_ZIP}
                              for b in state["blocks"]]
     for b in clean_state["blocks"]:
         if "check" in b:
-            b["check"] = {k: v for k, v in b["check"].items() if k != "serials"}
+            b["check"] = {k: v for k, v in b["check"].items() if k in CHECK_IN_THE_ZIP}
     clean_state["selection"] = _scrub_obj(_sanitised_selection(sel, mapper), mapper, ids, hide)
     scrubbed = _scrub_obj(clean_state, mapper, ids, hide)
     blocks_done = [b for b in state["blocks"] if b.get("status") in ("recorded", "answered")
-                   and (b.get("status") == "answered" or b.get("kept"))]
+                   and (b.get("status") == "answered" or id(b) in passed)]
     plan = state.get("plan", [])
     done_ids = {b["id"] for b in blocks_done}
     skipped = sorted({b["id"] for b in state["blocks"] if b.get("status") == "skipped"})
     empty = sorted({b["id"] for b in state["blocks"] if b.get("status") == "recorded"
-                    and not b.get("kept")} - done_ids)
+                    and id(b) not in passed} - done_ids)
     not_reached = [p["id"] for p in plan if p["id"] not in done_ids and p["id"] not in skipped
                    and p["id"] not in empty]
     manifest = {
@@ -395,10 +537,9 @@ def build_zip(state: dict, session_dir: str, full_dir: str | None, zip_path: str
         "recordings": manifest_recs,
         "replaced": dict(mapper.counts),
         "identifiers_replaced": sources,
-        "kept_without_description": list(state.get("kept_without_description", [])),
         "what_the_tool_cannot_know": HONEST,
         "instrument_serial": ("kept, as you agreed" if state.get("keep_serial") and serials
-                              else "replaced by a placeholder" if serials
+                              else SERIAL_REPLACED if serials
                               else "no serial number was known to the tool"),
         "encrypted_connections": encrypted_all,
         "not_in_this_zip": ["the full recordings (deleted after each block, or kept only "
@@ -412,6 +553,10 @@ def build_zip(state: dict, session_dir: str, full_dir: str | None, zip_path: str
         blobs[name] = head
     analysis_text = analyze.analyze_blobs(blobs)
     report = privacy.scrub_text(report_text(state), mapper, ids, hide)
+    # texts that can come from a session file or be typed (the device's name and
+    # the labels are cleaned already; the tool's own sentences stay as they are)
+    for k in ("session", "session_title", "stamp"):
+        manifest[k] = _scrub_obj(manifest[k], mapper, ids, hide)
     manifest_text = manifest_txt(manifest)
     try:
         fd = os.open(zip_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -522,11 +667,7 @@ def manifest_txt(m: dict) -> str:
     L += [f"  {x['what']}: from {x['learned_from']}" for x in m["identifiers_replaced"]] \
         or ["  nothing"]
     L += ["", "Honestly: " + m["what_the_tool_cannot_know"]]
-    if m.get("kept_without_description"):
-        L.append("KEPT WITHOUT A DESCRIPTION (you agreed after seeing it): "
-                 + ", ".join(m["kept_without_description"]) + ". The recording holds no USB "
-                 "description of this device, so the tool could not prove it is your "
-                 "instrument.")
+    L += gate_lines(m)
     if m.get("blocks_that_kept_nothing"):
         L.append("Blocks that kept nothing: " + ", ".join(m["blocks_that_kept_nothing"]))
     if m["encrypted_connections"]:

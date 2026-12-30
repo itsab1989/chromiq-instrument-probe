@@ -16,12 +16,21 @@ vendor and product number (and, on a Mac, its location), not a list of
 X-Rite numbers. What is NOT ported: 1.6.6's "follow the instrument under a
 hub's stale address", which needs the instrument family's own commands to be
 safe; the universal tool keeps nothing there and says so in the check.
+
+THE GATE (2.0.2). One rule for Windows, macOS and Linux, used when a block is
+filtered and once more right before the zip is made: a record goes on ONLY when
+its header is intact, the complete USB description of the chosen instrument was
+seen at its address (in this recording, or on Linux and macOS in an earlier one
+of the session), nothing at that address was ever a keyboard, a mouse, a disk or
+a hub, the endpoint is the instrument's, and it is not shaped like typed keys.
+What is unclear is left out and counted, never asked about.
 """
 
 from __future__ import annotations
 
 import struct
 
+from . import known
 from .capture import (LINKTYPE_USB_DARWIN, LINKTYPE_USB_LINUX, LINKTYPE_USB_LINUX_MMAPPED,
                       LINKTYPE_USBPCAP)
 
@@ -51,6 +60,33 @@ def darwin_hdr_len(data: bytes) -> int:
 
 
 # ---- record level ----------------------------------------------------------
+
+def header_intact(linktype: int, d: bytes) -> bool:
+    """Whether a record's header is one the recorder can have written: the right
+    length for its kind of transfer, and no more contents than it announces.
+    Anything else is never kept: the filters could not see what is in it."""
+    if linktype == LINKTYPE_USBPCAP:
+        if len(d) < 27:
+            return False
+        hlen, xfer = struct.unpack_from("<H", d, 0)[0], d[22]
+        dlen = struct.unpack_from("<I", d, 23)[0]
+        if hlen > len(d) or len(d) - hlen > dlen:
+            return False
+        if xfer == 2:
+            return hlen == 28
+        if xfer in (1, 3):
+            return hlen == 27
+        if xfer == 0:                       # isochronous: 12 more bytes per packet
+            return hlen >= 39 and hlen == 39 + 12 * struct.unpack_from("<I", d, 31)[0]
+        return len(d) == hlen               # USBPcap's own notes: without contents only
+    if linktype in (LINKTYPE_USB_LINUX, LINKTYPE_USB_LINUX_MMAPPED):
+        hl = 48 if linktype == LINKTYPE_USB_LINUX else 64
+        return len(d) >= hl and d[8:9] in (b"S", b"C", b"E") and d[9] <= 3 and \
+            len(d) - hl <= struct.unpack_from("<I", d, 36)[0]
+    if linktype == LINKTYPE_USB_DARWIN:
+        return len(d) >= DARWIN_HDR and d[2] == DARWIN_HDR and d[3] in (0, 1)
+    return False
+
 
 def record_info(linktype: int, d: bytes):
     """(key, endpoint, transfer type, payload) of one record, or None.
@@ -309,6 +345,40 @@ class DeviceTable:
         self.strings = {}    # (key, index) -> text
 
 
+def complete_config(b: bytes) -> bool:
+    """The whole configuration description, not only its head."""
+    if len(b) < 9 or b[1] != 2 or struct.unpack_from("<H", b, 2)[0] > len(b):
+        return False
+    n = len(parse_config_descriptor(b)["interfaces"])
+    return n > 0 and n >= b[4]
+
+
+def merge_config(old: dict | None, new: dict) -> dict:
+    """What was seen of a device is never forgotten: a shorter description read
+    later adds to the longer one, it does not replace it."""
+    if old is None:
+        return {"interfaces": list(new["interfaces"]), "endpoints": dict(new["endpoints"])}
+    return {"interfaces": old["interfaces"] + [i for i in new["interfaces"]
+                                               if i not in old["interfaces"]],
+            "endpoints": {**old["endpoints"], **new["endpoints"]}}
+
+
+def hid_report_is_keyboard(b: bytes) -> bool:
+    """Whether a HID report description names a keyboard, keypad or mouse
+    (usage page "generic desktop", usages 2, 6 and 7)."""
+    i, page = 0, 0
+    while i < len(b):
+        size = (0, 1, 2, 4)[b[i] & 3]
+        tag = b[i] & 0xFC
+        value = int.from_bytes(b[i + 1:i + 1 + size], "little")
+        if tag == 0x04:
+            page = value
+        elif tag == 0x08 and (page, value & 0xFFFF) in ((1, 2), (1, 6), (1, 7)):
+            return True
+        i += 1 + size
+    return False
+
+
 def descriptor_events(events):
     """Yield (event, kind, parsed) for GET_DESCRIPTOR answers."""
     for ev in events:
@@ -363,19 +433,35 @@ def _looks_like_key_report(payload: bytes) -> bool:
             and all(k <= 0xE7 for k in payload[2:]))
 
 
-UNIDENTIFIED_SMALL = ("small reports that could be a keyboard's (the device could not be "
-                      "identified)")
+# USBPcap writes 255 when it could not learn a device's address (seen in a real
+# recording: a card reader that kept reconnecting). Any device may sit there, two at
+# the same time too, so it proves nothing about whose traffic it is.
+UNKNOWN_ADDRESS = "a device whose address the recorder did not know (255)"
+CHOSEN_IS_KEYBOARD = "the chosen device describes itself as a keyboard or a mouse"
+CHOSEN_IS_OTHER = "the chosen device describes itself as a disk or a hub"
+WAS_KEYBOARD = ("a USB address where a keyboard, a mouse, a disk or a hub was seen earlier in "
+                "this session")
+NOT_PROVEN = "records at your instrument's address without its complete USB description"
+BROKEN = "damaged records"
+KEYS = "a keyboard's typed keys"
 
 
 def _could_be_keys(p: bytes) -> bool:
     if _looks_like_key_report(p):
         return True
-    if len(p) == 9 and _looks_like_key_report(p[1:]):
+    if len(p) in (9, 10) and _looks_like_key_report(p[1:9]):
         return True
-    if 16 <= len(p) <= 33:
+    if 12 <= len(p) <= 33:
         nz = sum(1 for b in p if b)
         return 0 < nz <= len(p) // 4
     return False
+
+
+def same_serial(a: str, b: str) -> bool:
+    """Windows lists serial numbers in capitals and writes a space as "_"."""
+    def plain(x):
+        return x.strip().rstrip("\0").replace(" ", "_").upper()
+    return plain(a) == plain(b)
 
 
 def chosen_devices(selection: dict) -> list:
@@ -384,14 +470,13 @@ def chosen_devices(selection: dict) -> list:
         return list(selection["devices"])
     if "vid" in selection:
         return [{k: selection[k] for k in ("vid", "pid", "serial", "location", "addresses",
-                                           "endpoints", "name", "allow_undescribed",
-                                           "interfaces") if k in selection}]
+                                           "endpoints", "name", "interfaces") if k in selection}]
     return []
 
 
 class _Epoch:
     __slots__ = ("key", "vidpid", "start", "end", "iserial", "serial", "cfg", "desc", "n",
-                 "last")
+                 "last", "whole", "remembered")
 
     def __init__(self, key, vidpid, start, desc=None):
         self.key, self.vidpid, self.start, self.end = key, vidpid, start, None
@@ -399,6 +484,8 @@ class _Epoch:
         self.iserial = desc["iSerial"] if desc else 0
         self.serial = None
         self.cfg = None
+        self.whole = False         # its complete configuration description was seen
+        self.remembered = False    # seen in an earlier recording of this session
         self.n = 0
         self.last = start
 
@@ -418,6 +505,13 @@ class UsbPlan:
         self.ambiguous: list = []
         self.serials: dict = {}          # device index -> serial texts seen
         self.undescribed: dict = {}      # device index -> epoch kept back (no description)
+        # what earlier recordings of this session showed (numbers only, no contents):
+        # devices whose complete description was seen, and addresses where something was
+        # seen that is never an instrument
+        self.proven = {tuple(p["key"]): p for p in selection.get("_proven") or []}
+        self.refused_at: dict = {tuple(k): 0 for k in selection.get("_refused") or []}
+        self.refused_before = set(self.refused_at)
+        self.mac_seen: dict = {}         # macOS: key -> merged description
         self._scan(records)
         self._bind()
 
@@ -430,11 +524,21 @@ class UsbPlan:
             for b, a in d.get("addresses") or []:
                 ep = _Epoch((b, a), (d["vid"], d["pid"]), 0)
                 ep.serial = None
+                p = self.proven.get((b, a))
+                if p and (p["vid"], p["pid"]) == ep.vidpid:
+                    ep.cfg = {"interfaces": [tuple(x) for x in p["interfaces"]],
+                              "endpoints": {int(e): tuple(v)
+                                            for e, v in p["endpoints"].items()}}
+                    ep.whole = ep.remembered = True
                 current[(b, a)] = ep
                 self.epochs.append(ep)
         string_of = {}
-        for ev in iter_usb_events(self.linktype, _Indexed(records, dkeys if darwin else None)):
+        for ev in iter_usb_events(self.linktype, _Indexed(records, dkeys if darwin else None,
+                                                        self.linktype)):
             key = ev["key"]
+            if ev["kind"] == "control" and ev["rt"] == 0x81 and ev["req"] == 6 and \
+                    (ev["wValue"] >> 8) == 0x22 and hid_report_is_keyboard(ev["in"]):
+                self._refuse(key, ev["_ri"][0])
             cur = current.get(key)
             is_devdesc = (ev["kind"] == "control" and ev["rt"] == 0x80 and ev["req"] == 6
                           and (ev["wValue"] >> 8) == 1)
@@ -449,7 +553,7 @@ class UsbPlan:
             at = ev["_ri"][0]                  # the setup record: the new owner's from there
             if dtype == 1:
                 desc = parse_device_descriptor(ev["in"])
-                if not desc or (not darwin and key[1] == 0):
+                if not desc or (not darwin and key[1] == 0) or self._unknown(key):
                     continue
                 old = current.get(key)
                 if old is not None and old.vidpid == (desc["vid"], desc["pid"]) and \
@@ -460,13 +564,25 @@ class UsbPlan:
                 if old is not None and old.end is None:
                     old.end = at
                 ep = _Epoch(key, (desc["vid"], desc["pid"]), at, desc)
+                if known.is_unsuitable([(desc["class"], 0, 0)]):
+                    self._refuse(key, at)
+                if old is not None and old.desc == desc:
+                    ep.cfg, ep.whole = old.cfg, old.whole    # the same description once more
                 current[key] = ep
                 self.epochs.append(ep)
                 self.changes.setdefault(at, []).append((key, ep))
             elif dtype == 2:
                 ep = current.get(key)
+                cfg = parse_config_descriptor(ev["in"])
+                if known.is_unsuitable(cfg["interfaces"]):
+                    self._refuse(key, at)
                 if ep is not None:
-                    ep.cfg = parse_config_descriptor(ev["in"])
+                    ep.cfg = merge_config(ep.cfg, cfg)
+                    ep.whole = ep.whole or complete_config(ev["in"])
+                    if darwin and ep.vidpid == (key[1], key[2]):
+                        seen = self.mac_seen.setdefault(key, {"cfg": None, "whole": False})
+                        seen["cfg"] = merge_config(seen["cfg"], cfg)
+                        seen["whole"] = seen["whole"] or ep.whole
             elif dtype == 3:
                 ep = current.get(key)
                 if ep is not None:
@@ -474,6 +590,30 @@ class UsbPlan:
                     if ep.iserial and (ev["wValue"] & 0xFF) == ep.iserial:
                         ep.serial = string_descriptor_text(ev["in"])
         self._dkeys = dkeys
+
+    def _refuse(self, key, at: int) -> None:
+        """From record `at` on, and for the rest of the session, nothing at this
+        address is kept."""
+        self.refused_at.setdefault(key, at)
+
+    def session_memory(self) -> dict:
+        """For the next recordings: numbers only."""
+        proven = []
+        for e, i in self.mine.items():
+            if e.whole and e.key not in self.refused_at:
+                proven.append((e.key, e.vidpid, e.cfg))
+        for key in self.mac_keys:
+            seen = self.mac_seen.get(key)
+            if seen and seen["whole"] and key not in self.refused_at:
+                proven.append((key, (key[1], key[2]), seen["cfg"]))
+        return {"proven": [{"key": list(k), "vid": v, "pid": p,
+                            "interfaces": [list(x) for x in cfg["interfaces"]],
+                            "endpoints": {str(e): list(t) for e, t in cfg["endpoints"].items()}}
+                           for k, (v, p), cfg in proven],
+                "refused_keys": sorted((list(k) for k in self.refused_at), key=str)}
+
+    def _unknown(self, key) -> bool:
+        return self.linktype == LINKTYPE_USBPCAP and key[1] == 255
 
     # binding --------------------------------------------------------------
     def _bind(self):
@@ -498,7 +638,7 @@ class UsbPlan:
             mine, other = [], []
             for e in cands:
                 if serial and e.serial:
-                    (mine if e.serial == serial else other).append(e)
+                    (mine if same_serial(e.serial, serial) else other).append(e)
             undecided = [e for e in cands if e not in mine and e not in other]
 
             def overlaps(a, b):
@@ -520,11 +660,12 @@ class UsbPlan:
                         other.append(e) if by_seed else self.ambiguous.append(e)
             for e in sorted(undecided, key=lambda x: x.start):
                 rivals = [x for x in cands if x is not e and x not in other and overlaps(e, x)]
-                if e.key in seeded and e.start == 0:
+                if e.key in seeded and e.desc is None:
                     # the system's own address at the start, with NO description in the
-                    # recording (review 2, S-B1): kept only when the owner said yes after
-                    # seeing what it looks like; counted either way
-                    if d.get("allow_undescribed"):
+                    # recording: kept only when an earlier recording of this session holds
+                    # the complete description of the device at this very address (a yes
+                    # from the owner proves nothing: review of 30 December 2026)
+                    if e.remembered:
                         mine.append(e)
                     else:
                         self.undescribed.setdefault(i, e)
@@ -592,6 +733,8 @@ class UsbPlan:
         def decide(ri, d):
             for key, e in changes.get(ri, ()):
                 current[key] = e
+            if not header_intact(self.linktype, d):
+                return False, BROKEN, None
             info = record_info(self.linktype, d)
             if info is None:
                 return False, "not a USB record", None
@@ -604,17 +747,41 @@ class UsbPlan:
             else:
                 if key[1] == 0:
                     return False, "a device being set up (address 0)", None
+                if self._unknown(key):
+                    return False, UNKNOWN_ADDRESS, None
                 epoch = current.get(key)
                 dev = self.mine.get(epoch) if epoch is not None else None
                 if dev is None:
                     return False, "other", None
             if ri in self.drop_ri:
                 return False, "requests to a USB hub's ports", None
-            cfg = epoch.cfg if epoch is not None else None
-            eps = set(cfg["endpoints"]) if cfg and cfg["endpoints"] else \
-                set(self.devices[dev].get("endpoints") or [])
+            # THE GATE. Only what positively belongs to the chosen instrument goes on: its
+            # complete description was seen, nothing at this address was ever a keyboard,
+            # a mouse, a disk or a hub, and the endpoint is one it has.
+            if darwin:
+                p = self.proven.get(key)
+                seen = self.mac_seen.get(key) or {"cfg": None, "whole": False}
+                cfg, whole = seen["cfg"], seen["whole"]
+                if p and not whole:
+                    cfg, whole = {"interfaces": [tuple(x) for x in p["interfaces"]],
+                                  "endpoints": {int(e): tuple(v)
+                                                for e, v in p["endpoints"].items()}}, True
+            else:
+                cfg, whole = epoch.cfg, epoch.whole
+            why = known.is_unsuitable(cfg["interfaces"]) if cfg else ""
+            if key in self.refused_at and (darwin or ri >= self.refused_at[key]):
+                if key in self.refused_before and not why:
+                    return False, WAS_KEYBOARD, None
+                return False, CHOSEN_IS_KEYBOARD if not why or "keyboard" in why else \
+                    CHOSEN_IS_OTHER, None
+            if why:
+                return False, CHOSEN_IS_KEYBOARD if "keyboard" in why else CHOSEN_IS_OTHER, None
+            if not whole:
+                return False, NOT_PROVEN, None
             if (ep & 0x7F) != 0:
-                if eps and ep not in eps:
+                if ep not in cfg["endpoints"]:
+                    return False, "an endpoint your instrument does not have", None
+                if _xfer == 1 and cfg["endpoints"][ep][0] == 2:
                     return False, "an endpoint your instrument does not have", None
                 if _is_disk_command(payload):
                     disk_open.add(key)
@@ -624,28 +791,13 @@ class UsbPlan:
                         disk_open.discard(key)
                     if payload:
                         return False, "a disk's commands and data", None
-                # review 2, S-B1: always, also without a description. Only a device
-                # that is known to be HID (its description, or the system's list) may
-                # send boot-keyboard-shaped reports.
-                itfs = (cfg["interfaces"] if cfg else []) + \
-                    [tuple(x) for x in self.devices[dev].get("interfaces") or []]
-                hid = any(c == 3 for c, _s, _p in itfs)
-                if not hid and (ep & 0x80) and _xfer == 1 and _looks_like_key_report(payload):
-                    return False, "a keyboard's typed keys", None
-                if not hid and (ep & 0x80) and _xfer == 1 and cfg is None and \
-                        len(payload) in (3, 4) and payload[0] <= 7:
-                    return False, "a mouse's reports", None
-                # review 2 re-check, R-2: a device kept WITHOUT a description (the owner
-                # said yes) could still be a keyboard in report protocol. Also dropped then,
-                # even when the system lists the instrument as HID: a report id followed by
-                # a boot report (9 bytes), a boot report itself, and a sparse 16 to 33 byte
-                # key bitmap (multi-key "NKRO" keyboards: at most a quarter of the bytes
-                # non-zero). What could be lost: an HID instrument's own small reports of
-                # that shape; the block check says how many, and how to avoid it (plug the
-                # instrument in after the recording has started, so its description is in it).
-                if epoch is not None and epoch.desc is None and (ep & 0x80) and _xfer == 1 \
-                        and _could_be_keys(payload):
-                    return False, UNIDENTIFIED_SMALL, None
+                # a stale address: a keyboard may sit here without having described itself.
+                # Everything shaped like typed keys is left out: a boot report, the same
+                # behind a report number, and a sparse 12 to 33 byte key bitmap. What could
+                # be lost: an instrument's own small messages of that shape; the block check
+                # says how many.
+                if (ep & 0x80) and _xfer == 1 and _could_be_keys(payload):
+                    return False, KEYS, None
             if epoch is not None:
                 epoch.n += 1
             return True, None, dev
@@ -658,11 +810,14 @@ class UsbPlan:
 class _Indexed:
     """Iterates records and, on a Mac, notes every device key seen."""
 
-    def __init__(self, records, dkeys):
-        self.records, self.dkeys = records, dkeys
+    def __init__(self, records, dkeys, linktype):
+        self.records, self.dkeys, self.linktype = records, dkeys, linktype
 
     def __iter__(self):
         for ts, d in self.records:
+            if not header_intact(self.linktype, d):
+                yield ts, b""                # keeps its place, but nobody reads it
+                continue
             if self.dkeys is not None and len(d) >= DARWIN_HDR:
                 k = record_info(LINKTYPE_USB_DARWIN, d)[0]
                 self.dkeys[k] = self.dkeys.get(k, 0) + 1
@@ -672,6 +827,48 @@ class _Indexed:
 def _kind_of_epoch(e) -> str:
     return device_kind(e.desc, e.cfg) if e is not None else \
         "a device whose description the recording does not hold"
+
+
+def _not_the_hubs_own(e, ep: int) -> bool:
+    """A hub has only its one status endpoint (USB 2.0, 11.23.1). Data on any
+    other endpoint at a hub's address is another device's, recorded under a
+    stale address (X-Rite probe 1.6.6, three real sessions). It is only counted:
+    this tool knows no family's commands, so it cannot prove whose it is."""
+    return bool(e is not None and e.cfg and e.cfg["interfaces"] and e.cfg["endpoints"]
+                and all(c == 9 for c, _s, _p in e.cfg["interfaces"])
+                and ep not in e.cfg["endpoints"])
+
+
+def merge_memory(memory: dict, res: dict) -> None:
+    """Add what one recording showed to the session's memory ({"proven", "refused"},
+    numbers only). A refused address stays refused; a proof there is withdrawn."""
+    refused = {tuple(k) for k in memory.get("refused", [])} | \
+        {tuple(k) for k in res.get("refused_keys", [])}
+    proven = {tuple(p["key"]): p for p in memory.get("proven", []) + res.get("proven", [])}
+    memory["refused"] = sorted((list(k) for k in refused), key=str)
+    memory["proven"] = [p for k, p in proven.items() if k not in refused]
+
+
+def with_memory(selection: dict, memory: dict | None) -> dict:
+    if selection.get("transport") != "usb" or not memory:
+        return selection
+    return dict(selection, _proven=memory.get("proven", []), _refused=memory.get("refused", []))
+
+
+def gate_selection(linktype: int, selection: dict, proven: list, refused: list) -> dict:
+    """The selection for the last check of a KEPT recording. On Linux the
+    addresses are those whose description an earlier or this recording of the same
+    zip holds, not what the system says now."""
+    sel = dict(selection, _proven=proven, _refused=refused)
+    devs = []
+    for d in chosen_devices(selection):
+        d = {k: v for k, v in d.items() if k != "addresses"}
+        if linktype in (LINKTYPE_USB_LINUX, LINKTYPE_USB_LINUX_MMAPPED):
+            d["addresses"] = [p["key"] for p in proven
+                              if (p["vid"], p["pid"]) == (d["vid"], d["pid"])]
+        devs.append(d)
+    sel["devices"] = devs
+    return sel
 
 
 def filter_usb_stream(linktype: int, open_records, selection: dict, sink=None,
@@ -688,6 +885,7 @@ def filter_usb_stream(linktype: int, open_records, selection: dict, sink=None,
         if e.desc is not None:
             epoch_at.setdefault(e.key, []).append(e)
     current_other = {}
+    under_hub = 0
     for ri, (ts, d) in enumerate(open_records()):
         for key, e in plan.changes.get(ri, ()):
             current_other[key] = e
@@ -699,48 +897,44 @@ def filter_usb_stream(linktype: int, open_records, selection: dict, sink=None,
                 sink(ts, d, dev)
         elif reason == "other":
             info = record_info(linktype, d)
+            if info and info[0] in plan.refused_at and not (
+                    current_other.get(info[0]) and current_other[info[0]].cfg):
+                others["a keyboard, a mouse, a disk or a hub"] = others.get(
+                    "a keyboard, a mouse, a disk or a hub", 0) + 1
+                continue
             kind = _kind_of_epoch(current_other.get(info[0])) if info else "unknown"
             others[kind] = others.get(kind, 0) + 1
+            if info and info[1] & 0x7F and info[3] and \
+                    _not_the_hubs_own(current_other.get(info[0]), info[1]):
+                under_hub += 1
         else:
             dropped[reason] = dropped.get(reason, 0) + 1
     names = [d.get("name") or f"{d['vid']:04x}:{d['pid']:04x}" for d in plan.devices]
-    return {"keep": keep_idx, "dropped": dropped, "others": others,
+    return {"keep": keep_idx, "under_hub_address": under_hub, "dropped": dropped, "others": others,
             "per_device": dict(zip(names, per_device)),
             "serials": sorted(set().union(*plan.serials.values())) if plan.serials else [],
             "serial": sorted(set().union(*plan.serials.values()))[0] if plan.serials else "",
             "ambiguous": [a if isinstance(a, str) else f"{a.vidpid[0]:04x}:{a.vidpid[1]:04x}"
                           for a in plan.ambiguous],
             "undescribed": _undescribed_summary(plan, open_records, linktype),
+            **plan.session_memory(),
             "described": any(e.desc is not None for e in plan.mine)
             or any(e.desc is not None and e.key in plan.mac_keys for e in plan.epochs),
             "notes": sorted(set(plan.notes))}
 
 
 def _undescribed_summary(plan, open_records, linktype) -> list:
-    """What a kept-back device without a description looks like, so the owner
-    can decide: per device, counts by endpoint and direction, sizes, and the
-    first bytes of a few transfers (hex)."""
+    """How many records were held back for want of a description, per device.
+    Counts only: not one byte of what was held back is written down anywhere."""
     out = []
     for i, e in plan.undescribed.items():
-        by_ep, examples, n = {}, [], 0
-        for ts, d in open_records():
-            info = record_info(linktype, d)
-            if not info or info[0] != e.key or not info[3]:
-                continue
-            n += 1
-            k = f"endpoint {info[1]:02x} " + XFER_NAMES.get(info[2], "?") + \
-                (" from it" if info[1] & 0x80 else " to it")
-            sz = by_ep.setdefault(k, [0, 0])
-            sz[0] += 1
-            sz[1] = max(sz[1], len(info[3]))
-            if len(examples) < 4:
-                examples.append(info[3][:12].hex())
+        n = 0
+        for _ts, d in open_records():
+            info = record_info(linktype, d) if header_intact(linktype, d) else None
+            n += bool(info and info[0] == e.key and info[3])
         d = plan.devices[i]
         out.append({"device": d.get("name") or f"{d['vid']:04x}:{d['pid']:04x}",
-                    "address": list(e.key), "records": n,
-                    "by_endpoint": {k: f"{v[0]} transfers, up to {v[1]} bytes"
-                                    for k, v in by_ep.items()},
-                    "examples": examples})
+                    "address": list(e.key), "records": n})
     return out
 
 

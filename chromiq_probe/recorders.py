@@ -97,6 +97,15 @@ def restrict_to_user(path: str, windows: bool | None = None, run=None,
     return p.returncode == 0
 
 
+def is_link(path: str) -> bool:
+    """A symbolic link, or on Windows a junction or any other reparse point."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return os.path.islink(path) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
 def free_space_ok(folder: str, need_mb: int) -> bool:
     try:
         import shutil as _sh                              # noqa: PLC0415
@@ -394,6 +403,15 @@ class _ProcRecorder:
                 entry = self._launch(iface, retry, path, "retry (simpler options)")
                 if entry.get("result") == "running":
                     live.append(iface)
+        # what a recorder had begun before it stopped is a full recording too: it is
+        # deleted now, not at the next start
+        for iface, path in self.files.items():
+            if iface not in live and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError as exc:
+                    self.notes.append(f"{iface}: its unfinished file could not be deleted "
+                                      f"({type(exc).__name__})")
         for iface in list(self.files):
             if iface not in self.procs:
                 self.files.pop(iface)

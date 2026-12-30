@@ -147,9 +147,13 @@ def test_usbmon_without_descriptors_uses_the_system_address(tmp_path):
     held = usb.filter_usb(cap.linktype, cap.records,
                           {"vid": VID, "pid": PID, "addresses": [[1, INSTR]]})
     assert held["keep"] == [] and held["undescribed"][0]["records"] == 1   # review 2, S-B1
+    # 2.0.2: kept only when an earlier recording of the session described it there
+    first = UsbmonWriter()
+    first.describe(INSTR, VID, PID, EPS)
+    seen = usb.filter_usb(220, first.records, {"vid": VID, "pid": PID})
     res = usb.filter_usb(cap.linktype, cap.records,
                          {"vid": VID, "pid": PID, "addresses": [[1, INSTR]],
-                          "allow_undescribed": True})
+                          "_proven": seen["proven"]})
     blob = capture.pcap_bytes(cap.linktype, [cap.records[i] for i in res["keep"]])
     assert b"HELLO\r" in blob and TYPED not in blob
 
@@ -167,6 +171,8 @@ def test_kernel_pointers_are_replaced_by_counters(tmp_path):
 
 def test_darwin_location_narrows_two_identical_instruments(tmp_path):
     w = DarwinWriter({3: (VID, PID, 0x01300000), 4: (VID, PID, 0x01400000)})
+    w.describe(3, VID, PID, EPS)
+    w.describe(4, VID, PID, EPS)
     w.bulk_out(3, 0x02, b"MINE\r")
     w.bulk_out(4, 0x02, b"THEIRS\r")
     cap = capture.read_capture(w.save(tmp_path / "d.pcap"))
