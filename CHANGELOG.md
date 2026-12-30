@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.2 (not released yet)
+## v2.0.2 (2026-12-30)
 
 **Privacy fixes. Please use this version instead of 2.0.0 and 2.0.1.** A review
 with made-up recordings found cases in which something that is not your
