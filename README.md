@@ -27,7 +27,7 @@ recordings ChromIQ learns how an instrument is driven, so that one day it can
 drive it itself.
 
 **What to record, for your kind of instrument: [SCENARIOS.md](SCENARIOS.md).**
-One ordered list per kind of instrument, a 20-minute short set for each (with
+One ordered list per kind of instrument, most with a 20-minute short set (with
 at least one untidy ending), and the same lists are what the tool walks you
 through. The maker's manual always wins over these lists.
 
@@ -115,7 +115,9 @@ and every attack is a test that checks the bytes of the zip.
     starts only these programs, from Windows' own folder (System32) and from
     USBPcap's install folder, never from the current folder or PATH:
     `USBPcapCMD`, `pktmon`, `powershell` (to list USB devices), `arp`,
-    `netstat`, `route`, `mode` and `icacls`. The start file takes Python only
+    `netstat`, `route`, `mode`, `icacls` and `sc` (only to ask whether
+    USBPcap's driver is running). When it was not started as administrator it
+    offers, once, to start itself again; Windows then asks you. The start file takes Python only
     from the Python launcher's install places.
   - **macOS and Linux:** only `tcpdump` (and on a Mac `ifconfig`, for the USB
     recording interfaces) run with administrator rights, through `sudo`, and
@@ -132,7 +134,8 @@ and every attack is a test that checks the bytes of the zip.
   example what you typed on a USB keyboard) are written into a private
   folder of your user: `~/.chromiq-probe/raw/` on macOS and Linux (only you
   can open it), `%LOCALAPPDATA%\ChromIQ-probe\raw\` on Windows (inside your
-  own profile; the tool limits it to your user with Windows' `icacls`, and
+  own profile, or `C:\ProgramData` when your user name has letters that USBPcap
+  cannot write; the tool limits it to your user with Windows' `icacls`, and
   refuses to record if that does not succeed). Right after each block the
   tool keeps your instrument's part and **deletes the full recording**. Only
   for a block that kept nothing it asks whether you want to keep it for a
@@ -180,6 +183,26 @@ sibling learned with real testers.
    up.
 3. Right-click `Start-Windows.bat` (or the tool) and choose **Run as
    administrator**.
+4. Choose **a short trial first** and record its three blocks with an
+   instrument that already works. It takes about five minutes and shows whether
+   recording works on your computer.
+
+The tool checks before the first block whether USBPcap is running and attached
+to your instrument, and says what to do when it is not. It records only the USB
+hub your instrument is on when it can tell which one that is; otherwise all of
+them.
+
+**Before you install USBPcap:** it works for most people, but a few have reported
+blue screens with it: one on Windows 11 25H2
+([issue 146](https://github.com/desowin/usbpcap/issues/146)), one at every start
+of Windows 10, right after installing it
+([issue 106](https://github.com/desowin/usbpcap/issues/106)). Both reports are
+still open, and the latest release is from 2020. So please save your work and
+make a restore point first. If you have used USBPcap before without trouble, that
+is a good sign for your computer. If Windows or your security software refuses the
+driver, please stop there and tell us; do not switch any protection off. To
+remove USBPcap: Settings > Apps > Installed apps > USBPcap > Uninstall, then
+restart.
 
 **Windows on ARM** (for example a Windows virtual machine on an Apple Silicon
 Mac) cannot record USB: USBPcap has no driver for ARM, and Windows never runs
@@ -260,8 +283,13 @@ It is plain Python 3.8 or newer with nothing else to install.
   tick **Install Python for all users** (it then goes into Program Files,
   which only an administrator can change; the start file uses only that
   Python, because the tool runs as administrator). Unpack the tool into a
-  folder of its own, not straight into Downloads. Then right-click
-  `Start-Windows.bat` and choose **Run as administrator**.
+  folder of its own, not straight into Downloads, and not directly under `C:\`
+  either: choose one that only you can change, for example in your Documents.
+  Then right-click `Start-Windows.bat` and choose **Run as administrator**.
+  Windows will probably show a blue window ("Windows protected your PC"),
+  because our tool is not signed: choose **More info**, then **Run anyway**. If
+  there is no such choice, or a virus scanner objects, please stop and tell us;
+  do not switch any protection off.
 - **macOS:** double-click `Start-macOS.command` (if macOS refuses, right-click
   it and choose Open). If Python is not ready yet, it tells you how to get it
   (`xcode-select --install`).
@@ -440,7 +468,7 @@ python3 instrument_probe.py --help
 
 | option | what it does |
 |---|---|
-| `--type handheld\|table\|sheetfed\|network\|serial\|other` | skip the first question |
+| `--type trial\|patchrow\|handheld\|table\|sheetfed\|network\|serial\|other` | skip the first question |
 | `--short` | only the short set (about 20 minutes) |
 | `--session FILE` | a session file for one particular instrument ([SESSIONS.md](SESSIONS.md)) |
 | `--resume FOLDER` | continue an earlier session |
@@ -473,11 +501,11 @@ was recorded.
 - The session files in `chromiq_probe/sessions/` are the single source of the
   guided sessions **and** of the scenario pages: after editing one, run
   `python3 tools/make_scenarios.py`; a test fails when they differ.
-- Tests: `python3 -m pytest -q` (about 130 tests, a few seconds, made-up
+- Tests: `python3 -m pytest -q` (about 200 tests, a few seconds, made-up
   recordings only; nothing captures real traffic). `tests/test_review_attacks.py`
   holds the independent review's attacks, each asserting on the zip's bytes.
 - `--analyze` assumes nothing about any maker: it groups messages into forms,
-  shows which bytes vary, guesses framing (text lines, a length byte, a sum,
+  shows which bytes vary, guesses framing (numbered messages, text lines, a length byte, a sum,
   XOR or CRC-16 at the end), pairs requests with answers, finds quiet gaps,
   decodes USB serial adapters (FTDI, CDC-ACM; others raw), and `--diff`
   compares two labels.

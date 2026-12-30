@@ -43,11 +43,12 @@ python3 instrument_probe.py --validate-session my-instrument.json
 | `id`, `title` | yes | a short name and the title shown |
 | `summary`, `experience_text`, `before_you_start` | no | shown before the first block and on the page |
 | `transport` | no | `usb` or `net`: the connection asked first |
+| `only_transport` | no | `true` when there is only one way to connect the instrument: the tool then does not ask |
 | `experience` | no | `real` (built from real recordings) or `reasoned` |
 | block `id` | yes | unique, letters and digits only (at most 8), for example `B01` |
 | block `label` | yes | small letters, digits and hyphens, at most 40; it names the recording file (`B01-cold-start.pcap`) and is what `--diff` compares |
 | block `priority` | yes | `essential`, `important` or `nice to have` |
-| block `short` | no | `true` puts an essential block into the 20-minute short set; the short set must fit 20 minutes and hold at least one untidy ending |
+| block `short` | no | `true` puts an essential block into the 20-minute short set; the short set must fit 20 minutes and hold at least one untidy ending. A session without any `short` block has no short set, and the tool does not offer one |
 | block `ending` | no | `"untidy"` for a force-quit, a pulled cable or a power cycle |
 | block `timer_minutes` | no | the tool says when that many minutes have passed (an idle block) |
 | block `minutes` | yes | about how long it takes |

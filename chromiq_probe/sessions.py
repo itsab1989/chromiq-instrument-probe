@@ -15,7 +15,9 @@ import re
 FORMAT = "chromiq-probe-session/1"
 PRIORITIES = ("essential", "important", "nice to have")
 KINDS = ("record", "question")
-BUILTIN_ORDER = ("handheld", "table", "sheetfed", "network", "serial", "other")
+BUILTIN_ORDER = ("trial", "patchrow", "handheld", "table", "sheetfed", "network", "serial", "other")
+FOCUSED = ("trial", "patchrow")   # short lists for one purpose, without a short set
+FULL_LISTS = tuple(n for n in BUILTIN_ORDER if n not in FOCUSED)
 EM_DASH = chr(0x2014)
 _ID_RE = re.compile(r"^[A-Za-z0-9]{1,8}$")
 _LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -75,6 +77,8 @@ def validate(data: dict, source: str = "session") -> list:
             if EM_DASH in text:
                 problems.append(f"{where}: an em dash in \"{text[:40]}...\"; please use a "
                                 "comma, a colon or a full stop.")
+    if data.get("only_transport") and not data.get("transport"):
+        problems.append(f"{source}: \"only_transport\" needs \"transport\".")
     short = [b for b in data.get("blocks") or [] if b.get("short")]
     if short:
         if sum(b.get("minutes", 0) for b in short) > 20:
@@ -142,21 +146,22 @@ def render_page(data: dict) -> str:
              "<!-- Generated from chromiq_probe/sessions/" + data["id"] + ".json by "
              "tools/make_scenarios.py. Edit the JSON file, not this page. -->", "",
              data.get("summary", ""), "",
-             f"**{len(data['blocks'])} blocks, about {minutes(data['blocks'])} minutes in all. "
-             f"{len(essential(data))} are essential; the short set of {len(ess)} blocks takes "
-             f"about {minutes(ess)} minutes.**", "",
+             f"**{len(data['blocks'])} blocks, about {minutes(data['blocks'])} minutes in all"
+             + (f". {len(essential(data))} are essential; the short set of {len(ess)} blocks "
+                f"takes about {minutes(ess)} minutes.**" if ess else ".**"), "",
              f"## {EXPERIENCE_HEADINGS[data.get('experience', 'reasoned')]}", "",
              data.get("experience_text", ""), "",
              "If your program offers something this list misses, please tell us in the "
              "GitHub issue where you send your recording: that is how these lists get better.",
              "", "## Before you start", ""]
     lines += [f"- {x}" for x in data.get("before_you_start", [])]
-    lines += ["", "## If you only have 20 minutes", "",
+    if ess:
+        lines += ["", "## If you only have 20 minutes", "",
               f"Do only these blocks, in this order (about {minutes(ess)} minutes). The tool "
               "offers this as \"the short set\". It holds at least one untidy ending, "
               "because those are what a first careful drive must recover from.", ""]
-    lines += [f"{i}. **{b['id']}** {b['title']} (about {b['minutes']} min)"
-              for i, b in enumerate(ess, 1)]
+        lines += [f"{i}. **{b['id']}** {b['title']} (about {b['minutes']} min)"
+                  for i, b in enumerate(ess, 1)]
     lines += ["", "**The maker's manual wins.** If a block contradicts what the maker's manual "
               "says about handling your instrument, follow the manual and skip the block."]
     lines += ["", "## All blocks, in the order of one sitting", "",
@@ -182,8 +187,9 @@ def render_page(data: dict) -> str:
     lines += ["## Checklist (one page)", ""]
     lines += [f"- [ ] **{b['id']}** {b['title']} ({b['priority']}, {b['minutes']} min)"
               for b in data["blocks"]]
-    lines += ["- [ ] Saved measurement files from the program, named in the notes",
-              "- [ ] Ran `--check` on the zip and read what it shows", ""]
+    if any(b.get("ask_saved_file") for b in data["blocks"]) or ess:
+        lines += ["- [ ] Saved measurement files from the program, named in the notes"]
+    lines += ["- [ ] Ran `--check` on the zip and read what it shows", ""]
     return "\n".join(lines)
 
 
@@ -204,7 +210,9 @@ def render_index(all_data: list) -> str:
     for d in all_data:
         ess = essential(d)
         lines.append(f"| [{d['title']}](docs/scenarios/{d['id']}.md) | {len(d['blocks'])} | "
-                     f"{len(ess)} | {minutes(d['blocks'])} min | {minutes(short_set(d))} min | "
+                     f"{len(ess)} | {minutes(d['blocks'])} min | "
+                     + (f"{minutes(short_set(d))} min" if short_set(d) else "(no short set)")
+                     + " | "
                      f"{'real recordings' if d.get('experience') == 'real' else 'our reasoning'}"
                      " |")
     lines += ["",

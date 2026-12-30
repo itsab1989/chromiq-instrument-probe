@@ -10,6 +10,8 @@ It assumes nothing about any maker's commands. Per recording:
     byte positions that vary;
   * framing guesses: text lines (CR, LF, CRLF), a length byte, a last byte
     that is the sum or XOR of the rest, a CRC-16 (Modbus or CCITT) at the end;
+    per channel: a first byte that counts messages (or is echoed from the
+    request) and a byte that holds the length, seen over all its messages;
   * for a USB serial adapter: the serial bytes and line settings.
 --diff A B compares two labelled recordings: forms only in A, only in B, and
 counts that changed ("what changed when Cancel was pressed").
@@ -114,12 +116,43 @@ def _xor(b: bytes) -> int:
     return x
 
 
+def channel_framing(msgs: list) -> dict:
+    """{(dir, channel): {"counter": bool, "length_byte": index or None, "count"}} for
+    channels with at least 4 messages. "counter": the first byte goes up by one from
+    message to message (wrapping), as in protocols that number their requests."""
+    chans = {}
+    for m in msgs:
+        if m["data"] and not m.get("setup"):
+            chans.setdefault((m["dir"], m["chan"]), []).append(m["data"])
+    out = {}
+    for key, datas in chans.items():
+        if len(datas) < 4:
+            continue
+        steps = [(b[0] - a[0]) & 0xFF for a, b in zip(datas, datas[1:])]
+        up = sum(1 for a, b in zip(datas, datas[1:])
+                 if b[0] == (a[0] + 1) & 0xFF or (b[0] == 0 and a[0] == 0x7F))
+        counter = up >= 0.8 * len(steps)
+        length_byte = None
+        if len({len(d) for d in datas}) > 1:              # one length only proves nothing
+            for pos in range(3):
+                if sum(1 for d in datas if len(d) > pos and d[pos] == len(d)) >= \
+                        0.9 * len(datas):
+                    length_byte = pos
+                    break
+        out[key] = {"counter": counter, "length_byte": length_byte, "count": len(datas)}
+    return out
+
+
 def forms(msgs: list) -> list:
-    """Group messages by (direction, channel, length, first 2 bytes)."""
+    """Group messages by (direction, channel, length, first 2 bytes; without the
+    first byte on a channel where that only counts the messages)."""
     groups = {}
+    framing = channel_framing(msgs)
     for m in msgs:
         d = m["data"]
-        key = (m["dir"], m["chan"], m.get("setup", "")[:23], len(d), d[:2].hex())
+        counts = framing.get((m["dir"], m["chan"]), {}).get("counter")
+        head = ".." + d[1:3].hex() if counts else d[:2].hex()
+        key = (m["dir"], m["chan"], m.get("setup", "")[:23], len(d), head)
         groups.setdefault(key, []).append(d)
     out = []
     for (direction, chan, setup, ln, head), datas in groups.items():
@@ -192,6 +225,7 @@ def analyze_capture(cap) -> dict:
             "duration_s": round(msgs[-1]["t"] - t0, 3) if msgs else 0,
             "timeline": timeline, "timeline_cut": len(msgs) > 400,
             "pairs": pairs(msgs)[:200], "gaps": gaps(msgs), "forms": forms(msgs),
+            "channels": [dict(v, dir=k[0], chan=k[1]) for k, v in channel_framing(msgs).items()],
             "serial": _jsonable_serial(serial_view(cap))}
 
 
@@ -206,6 +240,12 @@ def _jsonable_serial(s):
 def render(name: str, a: dict) -> str:
     L = [f"=== {name}", f"{a['format']}: {a['records']} records, {a['messages']} messages, "
                         f"{a['duration_s']} s"]
+    for c in a["channels"]:
+        found = (["the first byte counts the messages"] if c["counter"] else []) + \
+            ([f"byte {c['length_byte']} holds the length"] if c["length_byte"] is not None else [])
+        if found:
+            L.append(f"Channel {c['dir']} {c['chan']} ({c['count']} messages): "
+                     + "; ".join(found))
     L.append("Forms (most frequent first):")
     for f in a["forms"][:30]:
         extra = f" setup {f['setup']}" if f["setup"] else ""

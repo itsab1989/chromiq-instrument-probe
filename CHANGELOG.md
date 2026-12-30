@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.1.0 beta 1 (2026-12-30, a trial version)
+
+What the X-Rite recording tool learned on real Windows computers, now here too.
+**Tested with made-up recordings and a made-up recorder; not yet run on a real
+Windows computer.**
+
+- Before the first block the tool checks whether USBPcap is among the drivers of
+  your instrument, and says how to put that right. It also notices a USBPcap that
+  is installed but not running yet.
+- The first block that holds no conversation is explained at once, and recorded
+  again by default, instead of after an hour of empty blocks.
+- Only the hub your instrument is on is recorded, when Windows' name for it is
+  found on one; all hubs otherwise.
+- Not started as administrator: the tool offers, once, to start itself again.
+- A USB block needs about 4.5 GB of free space, no longer 8.5 GB.
+- Plain words for what USBPcap reports when it fails; user names in other
+  scripts; a program folder on another drive.
+- New sessions: a short trial with an instrument that already works, and a short
+  list for handheld instruments that read single patches and whole rows. Neither
+  has been tried with a real instrument.
+- The text about USBPcap's blue screens tells what is known, and the README
+  explains Windows' blue "not signed" window.
+- `--resume` without administrator rights offers the restart too.
+- For user names USBPcap cannot write: the recordings folder has a random name
+  and is limited to you before its first use.
+- `--analyze` recognises channels whose messages are numbered.
+
 ## v2.0.2 (2026-12-30)
 
 **Privacy fixes. Please use this version instead of 2.0.0 and 2.0.1.** A review

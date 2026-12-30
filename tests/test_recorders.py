@@ -143,6 +143,7 @@ def test_the_windows_folder_rights_are_checked(tmp_path, monkeypatch):
     fake = tmp_path / "icacls.exe"
     fake.write_text("")
     monkeypatch.setenv("USERNAME", "mira")
+    monkeypatch.delenv("USERDOMAIN", raising=False)
     ok = recorders.restrict_to_user(str(tmp_path), windows=True, icacls=str(fake),
                                     run=lambda cmd, **k: calls.append(cmd) or Done(0))
     assert ok and calls[0][1:5] == [str(tmp_path), "/inheritance:r", "/grant:r",

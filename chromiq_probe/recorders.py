@@ -19,6 +19,7 @@ import glob
 import os
 import platform
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -64,7 +65,9 @@ def private_root() -> str:
         path = os.environ["CHROMIQ_PROBE_HOME"]
     elif os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        path = os.path.join(base, "ChromIQ-probe")
+        path = windows_private_root(base)
+        if path != os.path.join(base, "ChromIQ-probe"):
+            return own_programdata_folder(path, base)
     else:
         path = os.path.join(os.path.expanduser("~"), ".chromiq-probe")
     os.makedirs(path, mode=0o700, exist_ok=True)
@@ -72,6 +75,61 @@ def private_root() -> str:
         os.chmod(path, 0o700)
     except OSError:
         pass
+    return path
+
+
+def usbpcap_can_write(path: str, codec: str = "mbcs") -> bool:
+    """USBPcapCMD is an ANSI program: a folder name outside Windows' own code page
+    (a user name in another script) reaches it garbled, and it records nothing."""
+    try:
+        return path.encode(codec).decode(codec) == path
+    except UnicodeError:
+        return False
+    except LookupError:                                   # not Windows
+        return True
+
+
+def windows_private_root(base: str, can_write=usbpcap_can_write) -> str:
+    """The user's AppData folder, or, when USBPcap could not write there because
+    of the user name's letters, a folder of this user's own in C:\\ProgramData. Every
+    user of the computer can create folders there, so its name is random and is
+    remembered in the user's AppData folder. This function only names it."""
+    path = os.path.join(base, "ChromIQ-probe")
+    if can_write(path):
+        return path
+    try:
+        with open(os.path.join(path, FOLDER_NOTE), encoding="ascii") as fh:
+            name = fh.read(100).strip()
+    except (OSError, ValueError):
+        name = ""
+    if not re.fullmatch(r"ChromIQ-probe-[0-9a-f]{32}", name):
+        name = "ChromIQ-probe-" + secrets.token_hex(16)
+    return os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", name)
+
+
+FOLDER_NOTE = "recordings-folder.txt"
+
+
+def own_programdata_folder(path: str, base: str, restrict=None) -> str:
+    """Make sure the folder in C:\\ProgramData is ours: one we made and noted, never a
+    link, and otherwise a new one, limited to this user before its name is noted."""
+    note = os.path.join(base, "ChromIQ-probe", FOLDER_NOTE)
+    noted = ""
+    try:
+        with open(note, encoding="ascii") as fh:
+            noted = fh.read(100).strip()
+    except (OSError, ValueError):
+        pass
+    if noted == os.path.basename(path) and os.path.isdir(path) and not is_link(path):
+        return path
+    path = os.path.join(os.path.dirname(path), "ChromIQ-probe-" + secrets.token_hex(16))
+    os.mkdir(path, 0o700)                       # fails when somebody made it before us
+    if not (restrict or restrict_to_user)(path):
+        os.rmdir(path)
+        raise OSError("the folder for the recordings could not be limited to you")
+    os.makedirs(os.path.dirname(note), exist_ok=True)
+    with open(note, "w", encoding="ascii") as fh:
+        fh.write(os.path.basename(path))
     return path
 
 
@@ -88,13 +146,20 @@ def restrict_to_user(path: str, windows: bool | None = None, run=None,
     if not user or not os.path.exists(icacls):
         return False
     run = run or subprocess.run
-    try:
-        p = run([icacls, path, "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F",
-                 "/grant:r", "SYSTEM:(OI)(CI)F"], stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return p.returncode == 0
+    # "PC\\name" first: when the computer has the same name as the user, the bare
+    # name means the computer and icacls refuses it. SYSTEM by its number: its name
+    # is translated on some Windows languages.
+    domain = os.environ.get("USERDOMAIN")
+    for who in ([f"{domain}\\{user}"] if domain else []) + [user]:
+        try:
+            p = run([icacls, path, "/inheritance:r", "/grant:r", f"{who}:(OI)(CI)F",
+                     "/grant:r", "*S-1-5-18:(OI)(CI)F"], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if p.returncode == 0:
+            return True
+    return False
 
 
 def is_link(path: str) -> bool:
@@ -220,6 +285,10 @@ USBPCAP_PLACES = [
     r"C:\Program Files\Wireshark\extcap\wireshark\USBPcapCMD.exe",
 ]
 _EXTCAP_IFACE_RE = re.compile(r"^interface \{value=([^}]*)\}\{display=([^}]*)\}", re.M)
+_EXTCAP_VALUE_RE = re.compile(r"^value \{arg=(\d+)\}\{value=([^}]*)\}\{display=([^}]*)\}", re.M)
+# names Windows gives to many different devices: they do not tell which one it is
+_GENERIC_NAMES = {"", "usb composite device", "usb input device", "usb device",
+                  "unknown usb device", "winusb device", "usb serial device"}
 
 
 class RecorderError(Exception):
@@ -295,6 +364,7 @@ class _ProcRecorder:
     stop_hard = False
     startup_wait = RECORDER_STARTUP_WAIT
     transport = "usb"
+    disk_factor = 1         # pktmon's recording is converted once: it needs the space twice
 
     def __init__(self, interfaces: list, outdir: str):
         self.interfaces = list(interfaces)
@@ -368,11 +438,18 @@ class _ProcRecorder:
             os.umask(old_mask)
         time.sleep(self.startup_wait)
         proc = self.procs[iface]
+        size = os.path.getsize(path) if os.path.exists(path) else None
+        entry["file_after_start"] = "not created" if size is None else f"{size} bytes"
         if proc.poll() is None:
             entry["result"] = "running"
+            if size is None:
+                entry["warning"] = "running, but it has not created its file yet"
+                self.notes.append(f"{iface}: running, but no recording file yet")
             return entry
         out = self._read_log(log_path)
-        entry["result"] = f"stopped at once, exit code {proc.returncode}"
+        entry["result"] = f"stopped at once, exit code {proc.returncode}" + (
+            " (USBPcapCMD ends with 0 even when it fails)"
+            if proc.returncode == 0 and self.stop_hard else "")
         entry["output"] = out or "(nothing)"
         self.notes.append(f"{iface}: stopped at once (exit code {proc.returncode})"
                           + (": " + " ".join(out.split())[:200] if out else ""))
@@ -504,6 +581,10 @@ class _ProcRecorder:
         for e in self.diag:
             lines.append(f"{e['interface']} ({e['attempt']}): {e.get('result', '?')}")
             lines.append(f"    command: {e['command']}")
+            if "file_after_start" in e:
+                lines.append(f"    file {e['file']}: {e['file_after_start']}")
+            if "warning" in e:
+                lines.append(f"    note: {e['warning']}")
             if "output" in e:
                 lines.append("    what the program said: "
                              + " | ".join(x.strip() for x in e["output"].splitlines() if x.strip()))
@@ -517,9 +598,31 @@ class UsbPcapRecorder(_ProcRecorder):
     precreate = False
     stop_hard = True
 
-    def __init__(self, exe: str, interfaces: list, outdir: str):
+    def __init__(self, exe: str, interfaces: list, outdir: str, hubs=None):
         super().__init__(interfaces, outdir)
         self.exe = exe
+        self.hubs = hubs              # None: every interface given is recorded
+        self.record_all = False       # set after a block that kept nothing
+
+    def before_block(self, selection: dict, moves: bool = False) -> None:
+        """Choose the USB root hub(s) for the next block. The hub the instrument
+        is on is enough, and leaves a webcam's or a disk's traffic on the other
+        hubs unrecorded. All hubs are recorded when the instrument cannot be
+        found by its name, when it is plugged in again during the block (it may
+        go into another port), and after a block that kept nothing."""
+        if self.hubs is None:
+            return
+        found = self.hubs()
+        every = [h["path"] for h in found]
+        mine = hubs_of(found, selection)
+        self.interfaces = every if (moves or self.record_all or not mine) else mine
+        why = ("the instrument is plugged in again in this block" if moves else
+               "an earlier block kept nothing" if self.record_all else
+               "the instrument was not found by name on one of them" if not mine else
+               "the instrument is there")
+        self.diag.append({"interface": "USB root hubs", "attempt": f"{len(every)} found",
+                          "result": f"recording {', '.join(self.interfaces) or 'none'}: {why}",
+                          "command": "(list only)", "file": ""})
 
     def command(self, iface, path):
         return _base(self.exe) + ["-d", iface, "-o", path, "-A", "--inject-descriptors"]
@@ -892,11 +995,125 @@ def mac_xhc_interfaces(ifconfig_list: str) -> list:
 
 def find_usbpcapcmd() -> str | None:
     """Only the places USBPcap's and Wireshark's installers use (never PATH:
-    it runs as administrator)."""
-    for place in USBPCAP_PLACES:
+    it runs as administrator). Windows may keep its program folder on another
+    drive: its own registry entry says where (only an administrator can change it)."""
+    places = list(USBPCAP_PLACES)
+    base = windows_program_files()
+    if base:
+        places += [p.replace(r"C:\Program Files", base, 1) for p in USBPCAP_PLACES]
+    for place in places:
         if os.path.exists(place):
             return place
     return None
+
+
+def windows_program_files() -> str:
+    try:
+        import winreg                                     # noqa: PLC0415
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,    # type: ignore[attr-defined]
+                            r"SOFTWARE\Microsoft\Windows\CurrentVersion") as key:
+            return str(winreg.QueryValueEx(key, "ProgramFilesDir")[0])  # type: ignore
+    except Exception:                                     # noqa: BLE001
+        return ""
+
+
+def parse_sc_query(text: str) -> dict:
+    """`sc query USBPcap` -> {"installed", "running"} (the state's number, not its
+    word, so that it also works on a Windows in another language)."""
+    low = (text or "").lower()
+    installed = "usbpcap" in low and "1060" not in low
+    return {"installed": installed,
+            "running": installed and bool(re.search(r":\s*4\s+\S", low))}
+
+
+def usbpcap_service() -> dict:
+    try:
+        out = subprocess.run([system32("sc.exe"), "query", "USBPcap"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             timeout=20).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return parse_sc_query(out)
+
+
+def _shell_execute(path: str, params: str, verb: str, folder: str | None):
+    """Windows: start a program the way a right-click does (ShellExecuteEx), so
+    that Windows shows its own permission question. True when it started."""
+    import ctypes                                         # noqa: PLC0415
+    from ctypes import wintypes                           # noqa: PLC0415
+
+    class Info(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong),
+                    ("hwnd", wintypes.HWND), ("lpVerb", wintypes.LPCWSTR),
+                    ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                    ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int),
+                    ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                    ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                    ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE),
+                    ("hProcess", wintypes.HANDLE)]
+    info = Info()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x100                          # SEE_MASK_NOASYNC: this copy may close soon
+    info.lpVerb, info.lpFile = verb, path
+    info.lpParameters, info.lpDirectory = params or None, folder
+    info.nShow = 1
+    return bool(ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)))  # type: ignore
+
+
+def relaunch_command(options: list):
+    """(program, parameters, folder) that start this tool again, or None when
+    that would not be safe: from the source, only with a Python in Program
+    Files, which only an administrator can change (as in Start-Windows.bat)."""
+    params = subprocess.list2cmdline(options)
+    if getattr(sys, "frozen", False):
+        return sys.executable, params, os.path.dirname(os.path.abspath(sys.executable))
+    base = windows_program_files()
+    if not base or not os.path.normcase(sys.executable).startswith(
+            os.path.normcase(base) + os.sep):
+        return None
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = os.path.join(root, "instrument_probe.py")
+    return sys.executable, subprocess.list2cmdline([script]) + (" " + params if params else ""), \
+        root
+
+
+def relaunch_as_admin(options: list, launch=_shell_execute, command=relaunch_command):
+    """Start this tool again as administrator, through Windows' own question.
+    True: started; False: it did not start (for example "No"); None: not offered."""
+    cmd = command(options)
+    if cmd is None:
+        return None
+    # a one-file PyInstaller program must unpack itself afresh: this copy's
+    # unpacked files disappear when it closes
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    try:
+        return bool(launch(cmd[0], cmd[1], "runas", cmd[2]))
+    except Exception:                                     # noqa: BLE001
+        return False
+
+
+def failure_words(diag: str) -> str:
+    """What a failed start of USBPcapCMD means (ported from the X-Rite probe
+    1.5.4: the program itself ends with 0 and a short technical line)."""
+    low = (diag or "").lower()
+    if "invalid write handle" in low:
+        return ("USBPcap could not create its recording file. Security software (for example "
+                "Windows' \"Controlled folder access\") may have blocked it, or the disk is "
+                "full. Please do not switch any protection off; tell us what you see here.")
+    m = re.search(r"couldn't open device - (\d+)", low)
+    if m and int(m.group(1)) == 2:
+        return ("USBPcap's recording device does not exist yet. Restart Windows once (with "
+                "Restart, not Shut down), then try again.")
+    if m and int(m.group(1)) in (5, 32):
+        return ("Windows refused access to this USB hub. Most likely another recording of it is "
+                "still running, for example Wireshark. Close it, or restart Windows, and try "
+                "again.")
+    if m:
+        return f"USBPcap could not open its recording device (Windows error {m.group(1)})."
+    if "access" in low and "denied" in low:
+        return ("Windows refused USBPcap access. Please start this tool as administrator "
+                "(right-click it, then \"Run as administrator\").")
+    return ""
 
 
 def windows_is_admin() -> bool | None:
@@ -985,9 +1202,34 @@ def readiness(transport: str, system: str | None = None, machine: str | None = N
                 "Install Wireshark from wireshark.org and tick \"Install USBPcap\" on its "
                 "\"USB Capture\" page (not ticked by default), then restart Windows and start "
                 "this tool again. USBPcap installs a system driver; it is free and open "
-                "source, made by its own author, not by us."], "admin": ""}
+                "source, made by its own author, not by us.",
+                "Before you decide: it works for most people, but a few have reported blue "
+                "screens with it, one of them at every start of Windows (USBPcap issues 106 "
+                "and 146 on GitHub, both still open). The latest release is from 2020. So "
+                "please save your work and make a restore point first. If Windows or your "
+                "security software refuses the driver, please stop there and tell us; do not "
+                "switch any protection off.",
+                "To remove it later: Settings, Apps, Installed apps, USBPcap, Uninstall, then "
+                "restart Windows."], "admin": ""}
+        service = facts.get("usbpcap_service") or {}
+        # the hub list is only trusted with administrator rights: without them the
+        # tool is started again anyway before anything is recorded
+        if service.get("installed") is False or (facts.get("usbpcap_hubs") == []
+                                                 and facts.get("admin") is not False):
+            return {"can": False, "kind": None, "lines": [
+                "USBPcap is there, but it is not working yet"
+                + (": Windows does not list its driver." if service.get("installed") is False
+                   else ": it lists no USB hubs. (It may also have been stopped by your security "
+                        "software, or have taken too long to answer.)")], "options": [
+                "If you have just installed it: restart Windows with \"Restart\" (not \"Shut "
+                "down\", which does not start the drivers afresh), then start this tool again.",
+                "If you have already restarted: run USBPcap's installer once more, restart, "
+                "and tell us if this message comes back."], "admin": ""}
         return {"can": True, "kind": "usbpcap", "lines": [
-            "USBPcap is installed."], "options": [], "admin": (
+            "USBPcap is installed." + (" Windows says its driver is not running yet: if the "
+                                       "first block keeps nothing, restart Windows."
+                                       if service.get("running") is False else "")],
+            "options": [], "admin": (
             "Recording needs administrator rights, because USBPcap lets only an administrator "
             "listen to USB. Right-click the tool and choose \"Run as administrator\".")
             if facts.get("admin") is False else ""}
@@ -1041,6 +1283,9 @@ def gather_facts(transport: str, system: str) -> dict:
             facts["pktmon"] = os.path.exists(system32("pktmon.exe"))
         else:
             facts["usbpcap"] = find_usbpcapcmd()
+            if facts["usbpcap"]:
+                facts["usbpcap_service"] = usbpcap_service()
+                facts["usbpcap_hubs"] = usbpcap_interfaces(facts["usbpcap"])
     elif system == "Darwin":
         facts["tcpdump"] = bool(system_tool(TCPDUMP))
         if transport == "usb":
@@ -1063,13 +1308,59 @@ def gather_facts(transport: str, system: str) -> dict:
     return facts
 
 
+def _ansi(raw: bytes) -> str:
+    """What USBPcapCMD prints: device names as UTF-8, error texts in Windows' own
+    code page."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    return raw.decode("mbcs" if os.name == "nt" else "utf-8", "replace")
+
+
 def usbpcap_interfaces(exe: str) -> list:
     try:
-        out = subprocess.run(_base(exe) + ["--extcap-interfaces"], stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, timeout=30).stdout.decode("utf-8", "replace")
+        out = _ansi(subprocess.run(_base(exe) + ["--extcap-interfaces"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   timeout=30).stdout)
     except (OSError, subprocess.TimeoutExpired):
         return []
     return [m.group(1) for m in _EXTCAP_IFACE_RE.finditer(out)]
+
+
+def parse_extcap_devices(text: str) -> list:
+    """USBPcapCMD --extcap-config -> [(address, name)] of the devices on a hub."""
+    return [(int(m.group(2)), re.sub(r"^\[\d+\]\s*", "", m.group(3)).strip())
+            for m in _EXTCAP_VALUE_RE.finditer(text or "") if m.group(2).isdigit()]
+
+
+def usbpcap_hubs(exe: str) -> list:
+    """[{"path", "devices": [(address, name)]}] for every USB root hub."""
+    out = []
+    for path in usbpcap_interfaces(exe):
+        try:
+            text = _ansi(subprocess.run(
+                _base(exe) + ["--extcap-config", "--extcap-interface", path],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                timeout=30).stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            text = ""
+        out.append({"path": path, "devices": parse_extcap_devices(text)})
+    return out
+
+
+def hubs_of(hubs: list, selection: dict) -> list:
+    """The root hubs that carry every chosen device, by its Windows name; [] when
+    one of them has no name of its own or is on no hub (then record them all)."""
+    paths = []
+    for d in selection.get("devices") or []:
+        name = (d.get("system_name") or "").strip().lower()
+        on = [h["path"] for h in hubs if name not in _GENERIC_NAMES
+              and any(n.lower() == name for _a, n in h["devices"])]
+        if not on:
+            return []
+        paths += [p for p in on if p not in paths]
+    return paths
 
 
 def make_recorder(kind: str, outdir: str, selection: dict, facts: dict | None = None):
@@ -1077,7 +1368,8 @@ def make_recorder(kind: str, outdir: str, selection: dict, facts: dict | None = 
     facts = facts or {}
     if kind == "usbpcap":
         exe = facts.get("usbpcap") or find_usbpcapcmd()
-        return UsbPcapRecorder(exe, usbpcap_interfaces(exe), outdir)
+        return UsbPcapRecorder(exe, usbpcap_interfaces(exe), outdir,
+                               hubs=lambda: usbpcap_hubs(exe))
     if kind == "tcpdump-usb":
         return TcpdumpRecorder(facts.get("xhc") or [], outdir, mac_usb=True)
     if kind == "tcpdump-usbmon":

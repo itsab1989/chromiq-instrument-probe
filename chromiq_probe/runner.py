@@ -53,6 +53,8 @@ class Env:
         self.environment = discovery.environment
         self.private_root = recorders.private_root
         self.watch_interval = 1.0
+        self.recorder_state = discovery.usb_recorder_state
+        self.relaunch = recorders.relaunch_as_admin
 
 
 def stamp(now: float) -> str:
@@ -154,7 +156,9 @@ def _yes(ui, prompt: str, default: bool = False) -> bool:
     return a in ("y", "yes", "j", "ja")
 
 
-TYPES = [("handheld", "a handheld instrument (spot or strip)"),
+TYPES = [("trial", "a short trial first (5 minutes), with an instrument that already works"),
+         ("patchrow", "a handheld instrument for single patches and rows (short list)"),
+         ("handheld", "a handheld instrument (spot or strip)"),
          ("table", "a motorised table (an arm moves the instrument over the sheet)"),
          ("sheetfed", "a sheet-fed chart reader (it pulls the page in by itself)"),
          ("network", "an instrument connected by network cable or Wi-Fi"),
@@ -168,6 +172,8 @@ def choose_type(ui) -> str:
 
 
 def choose_transport(ui, session_data: dict) -> str:
+    if session_data.get("only_transport"):        # there is only one way to connect it
+        return session_data["transport"]
     default = 2 if session_data.get("transport") == "net" else 1
     i = _menu(ui, "How is it connected to this computer?",
               [("a USB cable (also a USB serial adapter)", ""),
@@ -468,14 +474,25 @@ def record_block(ui, env, session: Session, recorder, b: dict, label: str) -> di
     if isinstance(recorder, recorders.FileRecorder):
         ui.say("Record this block with your own recorder now. When you have saved its file, "
                "type (or paste) the file's full path here.")
+    if hasattr(recorder, "before_block"):
+        recorder.before_block(st["selection"], bool(b.get("disconnects")))
+    ui.say("Starting the recorder. Please wait for the word RECORDING.")
     live = recorder.start(stem)
     if not live:
+        words = recorders.failure_words(getattr(recorder, "diag_text", lambda: "")())
+        if words:
+            ui.say(words)
         ui.say("The recorder could not start. What it said:")
         ui.say(getattr(recorder, "diag_text", lambda: "")() or "(nothing)")
         for note in getattr(recorder, "notes", []):
             ui.say("  " + note)
         entry["status"] = "failed"
         return entry
+    silent = [i for i in recorder.interfaces if i not in live]
+    if silent and not isinstance(recorder, recorders.FileRecorder):
+        ui.say(f"Note: {len(silent)} of {len(recorder.interfaces)} USB hubs could not be "
+               "recorded. That is fine as long as your instrument is on another one; the check "
+               "after the block will tell.")
     ui.say("")
     if _needs_replug(st, recorder):
         ui.say("RECORDING. Unplug the instrument's USB cable now, wait 3 seconds, and plug it "
@@ -598,6 +615,7 @@ def check_and_tidy(ui, session: Session, b: dict, entry: dict, ask=True) -> None
     entry["check"] = {k: v for k, v in check.items() if k != "unreadable"}
     if entry["status"] == "recorded" and not entry["kept"]:
         entry["status"] = "kept nothing"
+        st["record_all_hubs"] = True
     for line in package.check_lines(check, st["selection"]["transport"]):
         ui.say(line)
     keep_raw = False
@@ -658,14 +676,18 @@ def run_blocks(ui, env, session: Session, recorder, data: dict, short: bool) -> 
                     env.refresh_usb(st["selection"])
                 except Exception:                         # noqa: BLE001
                     pass
-            need = 2 * recorders.MAX_BLOCK_MB + 512
+            factor = getattr(recorder, "disk_factor", 2)
+            need = factor * recorders.MAX_BLOCK_MB + 512
             if not recorders.free_space_ok(session.full, need):
                 ui.say(f"There is not enough free disk space for a block: the tool needs about "
                        f"{need // 1024} GB free (a block's recording may grow to "
-                       f"{recorders.MAX_BLOCK_MB // 1024} GB, and is converted once). Please "
+                       f"{recorders.MAX_BLOCK_MB // 1024} GB"
+                       + (", and is converted once" if factor > 1 else "") + "). Please "
                        "free some space, then press Enter.")
                 ui.ask("  Press Enter to try again: ")
                 continue
+            if st.get("record_all_hubs"):
+                recorder.record_all = True
             try:
                 entry = record_block(ui, env, session, recorder, b, label)
             except _Interrupted as stop:
@@ -686,6 +708,13 @@ def run_blocks(ui, env, session: Session, recorder, data: dict, short: bool) -> 
                 st["described_seen"] = True
             if entry["status"] == "failed":
                 ui.say("This block is marked as failed. Please record it again (r).")
+            if _nothing_heard(st, entry):
+                for line in no_conversation_lines(st.get("environment", {}).get("system")):
+                    ui.say(line)
+                if _yes(ui, "  Record this block again (recommended)?", default=True):
+                    entry["status"] = "repeated"
+                    session.save()
+                    continue
             if b.get("note"):
                 entry["notes"] = ui.ask("  " + b["note"] + "\n  Your note (it goes into the "
                                         "zip; Enter to skip): ").strip()
@@ -705,6 +734,108 @@ def run_blocks(ui, env, session: Session, recorder, data: dict, short: bool) -> 
             if b.get("repeatable") and _yes(ui, "  Record another one of this kind?"):
                 continue
             break
+
+
+def _nothing_heard(st: dict, entry: dict) -> bool:
+    """The recorder ran, but no block so far holds a conversation: said after the
+    FIRST such block, not after an hour of them (X-Rite probe 1.6.5: a real
+    42-minute session kept nothing, and nobody had noticed)."""
+    if st["selection"]["transport"] != "usb" or st.get("recorder_kind") == "import":
+        return False
+    if entry["status"] not in ("recorded", "kept nothing"):
+        return False
+    heard = any(x.get("kept") and not (x.get("check") or {}).get("only_descriptions")
+                for x in st["blocks"])
+    return not heard
+
+
+def no_conversation_lines(system: str | None) -> list:
+    lines = ["",
+             "NOTHING OF THE CONVERSATION WAS HEARD YET. Two things look exactly like this:",
+             "  1. The program did not talk to the instrument in this block. Does it show the "
+             "instrument as connected? If not, connect it there first."]
+    if system == "Windows":
+        lines += ["  2. The USB recorder does not see the instrument. That happens after its "
+                  "driver was changed, and after sleep or \"Shut down\". What helps: close the "
+                  "measuring program, unplug the instrument, wait 5 seconds, plug it into the "
+                  "same port again, and record this block again. If that does not help: restart "
+                  "Windows with \"Restart\", plug the instrument in after that, and start this "
+                  "tool again."]
+    else:
+        lines += ["  2. The recorder does not see the instrument: unplug it, wait 5 seconds, plug "
+                  "it in again, and record this block again."]
+    return lines
+
+
+def check_recorder_attached(ui, env, sel: dict) -> str:
+    """Windows: before the first block, make sure that USBPcap is among the
+    drivers of the instrument. Returns "yes", "no" or "unknown" ("" elsewhere)."""
+    state = env.recorder_state(sel)
+    if state == "yes":
+        ui.say("The USB recorder is attached to your instrument.")
+    tries = 0
+    while state == "no" and tries < 2:
+        tries += 1
+        ui.say("")
+        ui.say("THE USB RECORDER IS NOT ATTACHED TO YOUR INSTRUMENT YET. Until it is, every "
+               "block would keep nothing. It joins an instrument when that is plugged in, and "
+               "loses it when the instrument's driver is changed.")
+        ui.ask("  Close the measuring program, unplug the instrument, wait 5 seconds, plug it "
+               "in again, wait 5 seconds, then press Enter: ")
+        state = env.recorder_state(sel)
+        if state == "yes":
+            ui.say("Good: now it is attached.")
+    if state == "no":
+        ui.say("")
+        ui.say("It is still not attached. Please restart Windows with \"Restart\" (not \"Shut "
+               "down\", which does not set USB devices up afresh), plug the instrument in after "
+               "that, and start this tool again.")
+        if not _yes(ui, "  Go on anyway?"):
+            raise StopSession("the USB recorder is not attached to the instrument")
+    return state
+
+
+def _options(args: dict, kind: str) -> list:
+    """This run's options again, for the copy started as administrator."""
+    out = ["--relaunched"]
+    if args.get("resume"):
+        out += ["--resume", os.path.abspath(args["resume"])]
+    elif args.get("session_file"):
+        out += ["--session", os.path.abspath(args["session_file"])]
+    else:
+        out += ["--type", kind]
+    if args.get("short"):
+        out.append("--short")
+    if args.get("keep_serial"):
+        out.append("--keep-instrument-serial")
+    for h in args.get("hide") or []:
+        out.append("--hide=" + h)       # also a text that starts with a dash
+    if args.get("folder"):
+        out += ["--folder", os.path.abspath(args["folder"])]
+    return out
+
+
+def offer_admin(ui, env, args: dict, kind: str) -> None:
+    """Not administrator: offer, once, to start again through Windows' own
+    question (ported from the X-Rite probe 1.5.3; both of its first real users
+    got stuck exactly here)."""
+    if args.get("relaunched"):
+        ui.say("This window was opened as administrator by the tool, but Windows does not give "
+               "it administrator rights. Please ask whoever looks after this computer.")
+        return
+    if not _yes(ui, "  Start the tool again as administrator now? Windows will ask you for "
+                    "permission, and a new window opens.", default=True):
+        return
+    started = env.relaunch(_options(args, kind))
+    if started:
+        ui.say("A new window opens. Please carry on there; you can close this one.")
+    elif started is None:
+        ui.say("That is not possible from here. Please close this window, right-click the file "
+               "you started, and choose \"Run as administrator\".")
+    else:
+        ui.say("It did not start (perhaps the answer to Windows' question was \"No\"). Nothing "
+               "was changed. You can also right-click the tool and choose \"Run as "
+               "administrator\".")
 
 
 def _safe_check(ui, session, b, entry, ask=True):
@@ -840,6 +971,14 @@ def guided(ui, env=None, base: str = ".", args=None) -> int:
             if args.get("remake"):
                 return finish(ui, session, None)
             sel = st["selection"]
+            ready = env.readiness(sel["transport"])
+            if ready.get("can") and ready.get("admin") and ready.get("kind") in (
+                    "usbpcap", "pktmon") and not args.get("import_mode") \
+                    and st.get("recorder_kind") != "import":
+                ui.say("")
+                ui.say(ready["admin"])
+                offer_admin(ui, env, args, st.get("type") or "")
+                return 2
         else:
             data = sessions.load(args["session_file"]) if args.get("session_file") else None
             kind = data["id"] if data else (args.get("type") or choose_type(ui))
@@ -861,6 +1000,7 @@ def guided(ui, env=None, base: str = ".", args=None) -> int:
                     ready["kind"] in ("usbpcap", "pktmon"):
                 ui.say("")
                 ui.say(ready["admin"])
+                offer_admin(ui, env, args, kind)
                 return 2
             sel = choose_usb(ui, env, kind) if transport == "usb" else choose_network(ui, env)
             ui.say("")
@@ -908,6 +1048,10 @@ def guided(ui, env=None, base: str = ".", args=None) -> int:
             ui.say(line)
         if ready.get("admin") and not imported:
             ui.say(ready["admin"])
+        if sel["transport"] == "usb" and not imported:
+            state_now = check_recorder_attached(ui, env, sel)
+            if state_now:
+                session.state["recorder_attached"] = state_now
         recorder = recorders.FileRecorder(sel["transport"]) if imported else \
             env.make_recorder(ready["kind"], session.full, sel)
         session.state["recorder"] = recorder.label
@@ -934,13 +1078,15 @@ def guided(ui, env=None, base: str = ".", args=None) -> int:
                 ui.say("  " + n)
             return 2
         ui.say("")
+        has_short = bool(sessions.short_set(data))
         ui.say(f"Session: {data['title']}. {len(data['blocks'])} blocks, about "
-               f"{sessions.minutes(data['blocks'])} minutes; the short set takes about "
-               f"{sessions.minutes(sessions.short_set(data))} minutes.")
+               f"{sessions.minutes(data['blocks'])} minutes"
+               + (f"; the short set takes about {sessions.minutes(sessions.short_set(data))} "
+                  "minutes." if has_short else "."))
         ui.say("Before you start:")
         for x in data.get("before_you_start", []):
             ui.say("  - " + x)
-        short = args.get("short")
+        short = args.get("short") if has_short else False
         if short is None:
             short = _menu(ui, "Which set would you like to record?",
                           [("all blocks (you can stop after any block)", "best"),
@@ -1010,9 +1156,10 @@ def finish(ui, session: Session, recorder=None) -> int:
     ui.say("")
     ui.say("Please look at it before you send it: run the tool with  --check " + zip_path +
            "  and it shows you everything that is inside.")
-    ui.say("Send it by opening a new issue at github.com/itsab1989/ChromIQ/issues and "
-           "attaching it (an issue is public), together with the measurement files the "
-           "program saved. Nothing is promised, but every recording helps.")
+    ui.say("Send it to the person who asked you for it, or open a new issue at "
+           "github.com/itsab1989/ChromIQ/issues and attach it there (an issue is public). "
+           "Please add the measurement files the program saved. Nothing is promised, but every "
+           "recording helps.")
     ui.say("")
     ui.say(f"The session folder {session.dir} holds only your instrument's traffic, but "
            "with the real serial numbers and addresses; it is needed to add blocks or make the "

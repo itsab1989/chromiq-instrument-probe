@@ -1,0 +1,57 @@
+{
+  "format": "chromiq-probe-session/1",
+  "id": "trial",
+  "title": "Short trial with an instrument that already works",
+  "summary": "Three short blocks with any USB instrument you already use, for example an i1Pro. It shows whether the recording works on your computer, before a new instrument arrives.",
+  "transport": "usb",
+  "only_transport": true,
+  "experience": "reasoned",
+  "experience_text": "Real sessions with the earlier X-Rite recording tool on Windows showed that the computer is what goes wrong first: the recorder was not attached to the instrument, or a window had no administrator rights. These three blocks find that out in five minutes. The blocks themselves have not been tried with a real instrument yet.",
+  "before_you_start": [
+    "The instrument, plugged in, and its calibration tile.",
+    "The program you normally measure with, closed for now.",
+    "One printed chart that this program can read."
+  ],
+  "blocks": [
+    {
+      "id": "T01",
+      "label": "start",
+      "title": "Start the measuring program",
+      "priority": "essential",
+      "minutes": 1,
+      "kind": "record",
+      "steps": [
+        "Leave the instrument plugged in.",
+        "Start the measuring program.",
+        "Wait until it shows the instrument as connected, then wait 10 seconds more."
+      ],
+      "why": "This shows that the recorder hears the instrument at all."
+    },
+    {
+      "id": "T02",
+      "label": "calibrate",
+      "title": "Calibrate",
+      "priority": "essential",
+      "minutes": 1,
+      "kind": "record",
+      "steps": [
+        "Calibrate the instrument on its tile, as you always do.",
+        "Wait until the program says it is done."
+      ],
+      "why": "This shows that commands and answers both arrive, in the right order."
+    },
+    {
+      "id": "T03",
+      "label": "strip",
+      "title": "Read one row",
+      "priority": "essential",
+      "minutes": 1,
+      "kind": "record",
+      "steps": [
+        "Read one row of the chart, as you always do.",
+        "Wait until the program has accepted it."
+      ],
+      "why": "A row sends by far the most data, so this shows that nothing gets lost."
+    }
+  ]
+}

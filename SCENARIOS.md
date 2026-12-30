@@ -6,6 +6,8 @@ One sitting with the right set of recordings answers more than many small rounds
 
 | Kind of instrument | Blocks | Essential | All, about | Short set, about | Built on |
 |---|---|---|---|---|---|
+| [Short trial with an instrument that already works](docs/scenarios/trial.md) | 3 | 3 | 3 min | (no short set) | our reasoning |
+| [Handheld instrument for single patches and rows, short list](docs/scenarios/patchrow.md) | 8 | 8 | 14 min | (no short set) | our reasoning |
 | [Handheld spot and strip instrument](docs/scenarios/handheld.md) | 21 | 10 | 56 min | 20 min | real recordings |
 | [Motorised table (xy)](docs/scenarios/table.md) | 23 | 13 | 97 min | 20 min | real recordings |
 | [Sheet-fed chart reader](docs/scenarios/sheetfed.md) | 13 | 8 | 40 min | 20 min | our reasoning |

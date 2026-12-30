@@ -47,7 +47,23 @@ def main(argv):
             with open(out, "wb") as fh:
                 fh.write(w.pcapng())
         return 0
+    if "--extcap-interfaces" in argv:                  # USBPcapCMD's lists
+        print("extcap {version=1.5.4.0}{help=https://example.invalid/}")
+        for n in (1, 2, 3):
+            print("interface {value=\\\\.\\USBPcap%d}{display=USBPcap%d}" % (n, n))
+        return 0
+    if "--extcap-config" in argv:
+        hub = argv[argv.index("--extcap-interface") + 1][-1]
+        names = {"1": ["USB Composite Device"], "2": ["Spectro One", "USB Input Device"],
+                 "3": ["Webcam"]}[hub]
+        print("arg {number=0}{call=--snaplen}{display=Snapshot length}{type=integer}")
+        for i, name in enumerate(names, 3):
+            print("value {arg=99}{value=%d}{display=[%d] %s}{enabled=true}" % (i, i, name))
+        return 0
     if "-o" in argv:                                   # USBPcapCMD
+        if argv[argv.index("-d") + 1].endswith("USBPcap3"):      # a hub that is taken
+            print("Couldn't open device - 5")
+            return 0
         path = argv[argv.index("-o") + 1]
         if os.path.exists(path):
             print("Thread started with invalid write handle!")

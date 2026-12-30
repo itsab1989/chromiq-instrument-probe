@@ -57,6 +57,7 @@ def parser() -> argparse.ArgumentParser:
                    help="also replace this text wherever it appears (repeatable)")
     g.add_argument("--folder", metavar="FOLDER", default=None,
                    help="where the session folder and the zip go (default: next to the tool)")
+    g.add_argument("--relaunched", action="store_true", help=argparse.SUPPRESS)
     g.add_argument("--no-pause", action="store_true",
                    help="do not wait for Enter at the end (the launchers use this)")
     t = p.add_argument_group("looking at recordings (sends nothing, changes nothing)")
@@ -111,9 +112,10 @@ def main(argv=None, ui=None, env=None) -> int:
         if args.sessions:
             for d in sessions.all_builtin():
                 ess = sessions.short_set(d)
-                ui.say(f"{d['id']:9s} {d['title']}: {len(d['blocks'])} blocks, about "
-                       f"{sessions.minutes(d['blocks'])} min; short set {len(ess)} blocks, "
-                       f"about {sessions.minutes(ess)} min")
+                ui.say(f"{d['id']:12s} {d['title']}: {len(d['blocks'])} blocks, about "
+                       f"{sessions.minutes(d['blocks'])} min"
+                       + (f"; short set {len(ess)} blocks, about {sessions.minutes(ess)} min"
+                          if ess else ""))
             return 0
         if args.validate_session:
             try:
@@ -148,7 +150,8 @@ def main(argv=None, ui=None, env=None) -> int:
                                        "short": args.short, "resume": folder,
                                        "remake": bool(args.remake),
                                        "import_mode": args.import_mode,
-                                       "keep_serial": args.keep_serial, "hide": args.hide})
+                                       "keep_serial": args.keep_serial, "hide": args.hide,
+                                       "folder": args.folder, "relaunched": args.relaunched})
         finally:
             restore()
         if not args.no_pause and isinstance(ui, Console) and sys.stdin and sys.stdin.isatty():

@@ -1,0 +1,138 @@
+{
+  "format": "chromiq-probe-session/1",
+  "id": "patchrow",
+  "title": "Handheld instrument for single patches and rows, short list",
+  "summary": "Eight short blocks with the maker's own program, for a handheld instrument with a white tile and one button that reads single patches and whole rows.",
+  "transport": "usb",
+  "only_transport": true,
+  "experience": "reasoned",
+  "experience_text": "This list is our best reasoning. Nobody has recorded an instrument with it yet. If your program works differently, please do what comes closest and say so in the note.",
+  "before_you_start": [
+    "The maker's program is installed, activated and has worked at least once. Please never type a serial number, licence code or password while a block records.",
+    "A chart with large patches that the program can read in rows is printed, and it has dried for at least 15 minutes.",
+    "If the program shows a lesson about reading rows, watch it once before you begin, so that it does not come up during a recording.",
+    "The white tile is clean, and the instrument is plugged straight into the computer, not into a hub.",
+    "The program is closed for now. Unplug USB disks, sticks and phones; a keyboard and a mouse may stay."
+  ],
+  "blocks": [
+    {
+      "id": "S01",
+      "label": "connect",
+      "title": "Start the program with the instrument connected",
+      "priority": "essential",
+      "minutes": 2,
+      "kind": "record",
+      "steps": [
+        "Leave the instrument plugged in and standing on its white tile.",
+        "Start the program and choose to make a printer profile.",
+        "Go on (you need not print again) until the program asks you to calibrate. Do not calibrate yet.",
+        "Wait 10 seconds more."
+      ],
+      "why": "This is where the program asks the instrument who it is and reads its settings."
+    },
+    {
+      "id": "S02",
+      "label": "calibrate",
+      "title": "Calibrate on the white tile",
+      "priority": "essential",
+      "minutes": 1,
+      "kind": "record",
+      "steps": [
+        "Check that the instrument sits properly on its white tile.",
+        "Press the button on the instrument once.",
+        "Wait until the program says the calibration is done."
+      ],
+      "why": "Every reading is worked out from the white tile, so this command comes before all others."
+    },
+    {
+      "id": "S03",
+      "label": "patches",
+      "title": "Three known patches, one at a time",
+      "priority": "essential",
+      "minutes": 3,
+      "kind": "record",
+      "steps": [
+        "Go to the page where the patches are read. Give the measurement a name if the program asks for one.",
+        "Choose to read single patches instead of rows.",
+        "Put the instrument on a black patch and press its button once. Wait 5 seconds.",
+        "The same on a white patch. Wait 5 seconds.",
+        "The same on a red patch."
+      ],
+      "note": "Which patches did you read, in which order? Their names on the chart are enough.",
+      "why": "We know what black, white and red must look like, so we can find out which bytes are the colour."
+    },
+    {
+      "id": "S04",
+      "label": "strip-slow",
+      "title": "One row, slowly",
+      "priority": "essential",
+      "minutes": 2,
+      "kind": "record",
+      "steps": [
+        "Choose to read rows again, and choose row 2.",
+        "Put the instrument on the first patch of row 2 and press its button once.",
+        "Slide it to the right slowly and evenly, about 1 second for each patch, to the end of the row.",
+        "Wait until the program reacts."
+      ],
+      "note": "Did the program take the row? How many patches did it click for?",
+      "why": "This shows how a row starts, how the instrument notices each new patch, and how a row ends."
+    },
+    {
+      "id": "S05",
+      "label": "strip-fast",
+      "title": "One row, much too fast",
+      "priority": "essential",
+      "minutes": 2,
+      "kind": "record",
+      "steps": [
+        "Choose row 3, put the instrument on its first patch and press the button once.",
+        "Slide it to the end of the row in about 1 second. It is meant to go wrong.",
+        "Wait until the program reacts, and close its message if there is one."
+      ],
+      "note": "What did the program show or say?",
+      "why": "We must know what a failed row looks like, so that it is never taken for a good one."
+    },
+    {
+      "id": "S06",
+      "label": "re-read",
+      "title": "Read the same row again",
+      "priority": "essential",
+      "minutes": 2,
+      "kind": "record",
+      "steps": [
+        "Choose row 3 again, put the instrument on its first patch and press the button once.",
+        "Slide it to the end of the row at your normal speed.",
+        "Wait until the program reacts."
+      ],
+      "why": "This shows how a row is repeated after a mistake, and a normal speed beside slow and fast."
+    },
+    {
+      "id": "S07",
+      "label": "button",
+      "title": "Press the button without a chart",
+      "priority": "essential",
+      "minutes": 1,
+      "kind": "record",
+      "steps": [
+        "Close the page where the patches are read, and save if the program asks.",
+        "Put the instrument on a plain white sheet of paper.",
+        "Press its button once, wait 5 seconds, and press it once more. Nothing may happen in the program: that is fine."
+      ],
+      "why": "This shows the button's own message, without a measurement around it."
+    },
+    {
+      "id": "S08",
+      "label": "quit",
+      "title": "Quit the program",
+      "priority": "essential",
+      "minutes": 1,
+      "kind": "record",
+      "steps": [
+        "Quit the program the normal way.",
+        "Wait 10 seconds before you end this block."
+      ],
+      "ask_saved_file": true,
+      "why": "This shows whether the program says goodbye to the instrument or simply stops."
+    }
+  ]
+}

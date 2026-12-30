@@ -11,7 +11,7 @@ from chromiq_probe import sessions
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-@pytest.mark.parametrize("name", sessions.BUILTIN_ORDER)
+@pytest.mark.parametrize("name", sessions.FULL_LISTS)
 def test_builtin_session_is_valid(name):
     d = sessions.builtin(name)
     assert d["id"] == name
@@ -25,7 +25,7 @@ def test_builtin_session_is_valid(name):
     assert kinds[-1] == "question", "the questions come last"
 
 
-@pytest.mark.parametrize("name", sessions.BUILTIN_ORDER)
+@pytest.mark.parametrize("name", sessions.FULL_LISTS)
 def test_every_type_records_every_ending(name):
     """The lessons of the table and handheld work: a start, a cancel, an
     idle time, a lost connection and a normal close are in every list, and a
@@ -41,6 +41,29 @@ def test_every_type_records_every_ending(name):
                for b in d["blocks"])
     assert "save" in text and "send that file" in text or "send it together" in text \
         or "together with the zip" in text
+
+
+def test_the_focused_lists_are_short_and_say_why():
+    """The trial and the patch and row list: one purpose each, no short set, every
+    block with ONE sentence of why, and nothing about switching protection off."""
+    for name in sessions.FOCUSED:
+        d = sessions.builtin(name)
+        assert d["id"] == name and d["only_transport"] and d["transport"] == "usb"
+        assert d["experience"] == "reasoned" and sessions.short_set(d) == []
+        for b in d["blocks"]:
+            assert b["kind"] == "record" and b["priority"] == "essential"
+            assert len(b["steps"]) <= 5, b["id"]
+            assert b["why"].count(".") == 1 and b["why"].endswith("."), b["why"]
+        text = json.dumps(d).lower()
+        for bad in ("antivirus", "defender", "switch off", "disable", "will support"):
+            assert bad not in text, bad
+    assert sessions.minutes(sessions.builtin("trial")["blocks"]) <= 5
+    d = sessions.builtin("patchrow")
+    assert [b["label"] for b in d["blocks"]] == [
+        "connect", "calibrate", "patches", "strip-slow", "strip-fast", "re-read", "button",
+        "quit"]
+    # the instrument is plugged in BEFORE the recording: then its description is in it
+    assert not any(b.get("disconnects") for b in d["blocks"])
 
 
 def test_experience_is_honest():

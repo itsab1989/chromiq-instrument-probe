@@ -75,6 +75,8 @@ class UsbDevice:
             sel["port_path"] = self.port_path
         if self.interfaces:
             sel["interfaces"] = [list(x) for x in self.interfaces]
+        if self.instance and self.name:
+            sel["system_name"] = self.name      # Windows: finds its USB hub again
         return sel
 
 
@@ -178,7 +180,10 @@ def parse_windows_pnp(text: str) -> list:
 
 # Names are printed as UTF-8 (without this, PowerShell uses the console's old
 # code page and every name with an accent or an umlaut is garbled).
+# Only Windows' own modules are used: the tool runs as administrator, and a module
+# in the user's Documents folder could be anybody's.
 PS_PREFIX = ("$ProgressPreference = 'SilentlyContinue'; "
+             "$env:PSModulePath = $PSHOME + '\\Modules'; "
              "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }; ")
 
 _PS_USB = (PS_PREFIX + "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
@@ -192,6 +197,65 @@ def powershell(script: str) -> str:
     if not os.path.exists(ps):
         return ""
     return run([ps, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", script], timeout=60)
+
+
+# ---- Windows: is the USB recorder attached to the instrument? ---------------
+#
+# Ported from the X-Rite probe 1.6.5. A tester's 42-minute session kept nothing:
+# the instrument's driver stack was {EyeOne, ACPI, USBHUB3}, without USBPcap.
+# USBPcap sees only devices whose stack it is in; it joins a device when
+# Windows sets it up (plugged in, or a real restart), not after a change of the
+# driver. So the stack is read before the first block, not after an empty one.
+
+_HUB_DRIVERS = {"usbhub3", "usbhub", "usbccgp", "usbhub20"}
+
+
+def stack_names(stack: str) -> list:
+    return [p.strip("\\").split("\\")[-1].lower()
+            for p in re.split(r"[,;{}\s]+", stack or "") if p.strip("\\")]
+
+
+def recorder_attached(stack: str, status: str = "OK") -> str:
+    """"yes", "no" or "unknown". "no" only when the text is clearly a USB
+    device's driver list (it names a USB hub driver) without USBPcap."""
+    names = stack_names(stack)
+    if "usbpcap" in names:
+        return "yes"
+    if (status or "OK").strip().upper() == "OK" and len(names) >= 2 \
+            and set(names) & _HUB_DRIVERS:
+        return "no"
+    return "unknown"
+
+
+def parse_stacks(text: str) -> list:
+    """Lines 'STACK|status|\\Driver\\A,\\Driver\\B' -> ["yes"/"no"/"unknown"]."""
+    out = []
+    for line in (text or "").splitlines():
+        parts = line.strip().split("|", 2)
+        if len(parts) == 3 and parts[0] == "STACK":
+            out.append(recorder_attached(parts[2], parts[1]))
+    return out
+
+
+def usb_recorder_state(selection: dict) -> str:
+    """Windows: "yes" when USBPcap is attached to every chosen device, "no" when
+    it is certainly missing from one, otherwise "unknown". "" elsewhere."""
+    if platform.system() != "Windows":
+        return ""
+    states = []
+    for d in selection.get("devices", []):
+        # numbers only, never a text from a device, go into the command
+        pattern = f"USB\\VID_{int(d['vid']):04X}&PID_{int(d['pid']):04X}\\*"
+        got = parse_stacks(powershell(
+            PS_PREFIX + "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            f"Where-Object {{ $_.InstanceId -like '{pattern}' }} | ForEach-Object {{ "
+            "$k = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName "
+            "DEVPKEY_Device_Stack -ErrorAction SilentlyContinue).Data -join ','; "
+            "'STACK|' + $_.Status + '|' + $k }"))
+        states += got or ["unknown"]
+    if "no" in states:
+        return "no"
+    return "yes" if states and set(states) == {"yes"} else "unknown"
 
 
 def _sys32(name: str) -> str:
