@@ -447,6 +447,17 @@ def _looks_like_path(text: str) -> bool:
     return ("/" in t or "\\" in t) and t.lower().endswith((".pcap", ".pcapng", ".etl", ".cap"))
 
 
+def _needs_replug(st: dict, recorder) -> bool:
+    """Linux and macOS write no description of a device that was plugged in before the
+    recording started; one replug puts it into the recording, so the tool can identify
+    the instrument. Without it nothing is kept."""
+    if st["selection"]["transport"] != "usb" or st.get("described_seen") or \
+            isinstance(recorder, recorders.FileRecorder):
+        return False
+    return any(d.get("addresses") or d.get("location") is not None
+               for d in st["selection"].get("devices", []))
+
+
 def record_block(ui, env, session: Session, recorder, b: dict, label: str) -> dict:
     """One recording. Returns the block's state entry (raw files not yet checked)."""
     st = session.state
@@ -466,17 +477,12 @@ def record_block(ui, env, session: Session, recorder, b: dict, label: str) -> di
         entry["status"] = "failed"
         return entry
     ui.say("")
-    ui.say("RECORDING. Do the steps above now.")
-    devs = st["selection"].get("devices", []) if st["selection"]["transport"] == "usb" else []
-    if any(d.get("addresses") or d.get("location") is not None for d in devs) and \
-            not st.get("described_seen") and not isinstance(recorder, recorders.FileRecorder):
-        # Linux and macOS write no description of a device that was plugged in before
-        # the recording started; one replug puts it into the recording, so the tool can
-        # identify the instrument. Without it nothing is kept.
-        ui.say("FIRST, so that the recording can identify your instrument: unplug its USB "
-               "cable now, wait 3 seconds, plug it in again (into the same port), and wait "
-               "until the program sees it again. Type  plugged  and press Enter when done. "
-               "Then do the steps above.")
+    if _needs_replug(st, recorder):
+        ui.say("RECORDING. Unplug the instrument's USB cable now, wait 3 seconds, and plug it "
+               "in again (into the same port). Type  plugged  and press Enter when done. Then "
+               "do the steps above.")
+    else:
+        ui.say("RECORDING. Do the steps above now.")
     ui.say("Type a short line and press Enter at any moment to mark it with the time. When "
            "you are done, type  e  and press Enter.")
     interrupted = None
@@ -626,6 +632,14 @@ def run_blocks(ui, env, session: Session, recorder, data: dict, short: bool) -> 
                 st["blocks"].append(ask_questions(ui, b))
                 session.save()
                 break
+            if _needs_replug(st, recorder):
+                ui.say("FIRST, so that the recording can identify your instrument: when you "
+                       "have pressed Enter and see the word RECORDING, unplug the instrument's "
+                       "USB cable, wait 3 seconds, plug it in again (into the same port), and "
+                       "only then do the steps above. This system describes a device only at "
+                       "the moment it is plugged in. Without that the tool cannot be sure which "
+                       "device is yours, and nothing of this instrument can be kept. Once is "
+                       "enough: when it has worked, you are not asked again.")
             a = ui.ask("  Press Enter to start recording, s to skip this block, q to finish: "
                        ).strip().lower()
             if a == "q":

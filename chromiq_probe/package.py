@@ -52,7 +52,7 @@ BLOCK_IN_THE_ZIP = ("id", "label", "status", "kept", "marks", "notes", "started"
                     "stopped_early", "check_error")
 CHECK_IN_THE_ZIP = ("files", "records", "kept", "dropped", "others", "only_descriptions",
                     "all_zero", "refused", "ambiguous", "per_device", "notes", "commands",
-                    "answers", "under_hub_address")
+                    "answers", "under_hub_address", "small_messages")
 
 
 def transport_of(linktype: int) -> str | None:
@@ -117,7 +117,7 @@ def process_take(raw_paths: list, selection: dict, kept_dir: str, stem: str,
     out = {"files": 0, "records": 0, "kept": 0, "dropped": {}, "others": {}, "unreadable": [],
            "only_descriptions": False, "all_zero": False, "refused": "", "ambiguous": [],
            "new_addresses": [], "per_device": {}, "serials": [], "notes": [], "undescribed": [],
-           "unproven_addresses": [], "proven": [], "refused_keys": [],
+           "unproven_addresses": [], "proven": [], "refused_keys": [], "small_messages": {},
            "commands": 0, "answers": 0, "kept_files": [], "under_hub_address": 0}
     for n, p in enumerate(raw_paths):
         kept_path = os.path.join(kept_dir, f"{stem}" + (f"-{n + 1}" if n else "") + ".pcap")
@@ -140,7 +140,7 @@ def process_take(raw_paths: list, selection: dict, kept_dir: str, stem: str,
         out["records"] += res.get("records", 0)
         out["kept"] += len(res["keep"])
         out["under_hub_address"] += res.get("under_hub_address", 0)
-        for key in ("dropped", "others", "per_device"):
+        for key in ("dropped", "others", "per_device", "small_messages"):
             for k, v in res.get(key, {}).items():
                 out[key][k] = out[key].get(k, 0) + v
         for key in ("ambiguous", "new_addresses", "serials", "notes", "undescribed",
@@ -225,7 +225,8 @@ def _gate_reasons(c: dict, lines: list) -> None:
     if d.get(usb.KEYS):
         lines.append(f"LEFT OUT: {d[usb.KEYS]} small messages that look like typed keys, to be "
                      "safe. If your instrument sends such messages itself (for example for its "
-                     "button), please tell us that this line appeared.")
+                     "button), please tell us that this line appeared. The zip says only how "
+                     "many there were, where they came from and how long they were.")
 
 
 def check_lines(c: dict, transport: str) -> list:
@@ -343,7 +344,8 @@ def gate_file(cf, sel: dict, memory: dict, refused: list, sink=None) -> dict:
 
 def gate_kept(state: dict, kept_dir: str, session_dir: str) -> tuple:
     """Right before the zip: every kept recording through the gate, into new files.
-    Returns ([(block, path or None, problem, records left out by reason)], temp paths)."""
+    Returns ([(block, path or None, problem, records left out by reason, small messages
+    left out by place and length)], temp paths)."""
     sel = zip_selection(state)
     memory = {}
     out, temps = [], []
@@ -361,7 +363,7 @@ def gate_kept(state: dict, kept_dir: str, session_dir: str) -> tuple:
             res = gate_file(cf, sel, memory, b.get("refused_before", []), sink)
         except (OSError, ValueError) as exc:
             # the kind of error only: its text can hold a folder or a file name
-            out.append((b, None, f"could not be read ({type(exc).__name__})", {}))
+            out.append((b, None, f"could not be read ({type(exc).__name__})", {}, {}))
             continue
         finally:
             if "w" in writer:
@@ -369,7 +371,7 @@ def gate_kept(state: dict, kept_dir: str, session_dir: str) -> tuple:
         left = dict(res["dropped"])
         for v in res["others"].values():
             left["another device"] = left.get("another device", 0) + v
-        out.append((b, tmp if "w" in writer else None, "", left))
+        out.append((b, tmp if "w" in writer else None, "", left, res.get("small_messages", {})))
     return out, temps
 
 
@@ -433,7 +435,7 @@ def _build_zip(state: dict, session_dir: str, zip_path: str, ids: dict | None,
         serials |= set(b.get("check", {}).get("serials", []))
     net_rw = {}
     from_recording = set()
-    for _b, path, _problem, _left in gated:
+    for _b, path, _problem, _left, _small in gated:
         if path is None:
             continue
         cf = capture.CaptureFile(path)
@@ -465,12 +467,17 @@ def _build_zip(state: dict, session_dir: str, zip_path: str, ids: dict | None,
     usb_rules = None
     used = set()
     passed = set()                      # blocks with something left after the gate
-    for b, path, problem, left in gated:
+    for b, path, problem, left, small in gated:
+        small = dict(small)
+        for k, v in b.get("check", {}).get("small_messages", {}).items():
+            small[k] = small.get(k, 0) + v
         if path is None:
             rec = {"block": b["id"], "file": None,
                    "problem": problem or "nothing in it could be shown to be your instrument's"}
             if left:
                 rec["left_out_by_the_last_check"] = left
+            if small:
+                rec["small_messages_left_out"] = small
             manifest_recs.append(rec)
             continue
         cf = capture.CaptureFile(path)
@@ -505,6 +512,8 @@ def _build_zip(state: dict, session_dir: str, zip_path: str, ids: dict | None,
                               "left_out": _left_out(b.get("check", {}))})
         if left:
             manifest_recs[-1]["left_out_by_the_last_check"] = left
+        if small:
+            manifest_recs[-1]["small_messages_left_out"] = small
     for rw in net_rw.values():
         encrypted_all.update(rw.encrypted)
     clean_state = {k: v for k, v in state.items() if k in STATE_IN_THE_ZIP}
@@ -660,6 +669,14 @@ def manifest_txt(m: dict) -> str:
                 else []:
             total[k] = total.get(k, 0) + v
     L += [f"  {v} records: {k}" for k, v in sorted(total.items())] or ["  nothing"]
+    small = {}
+    for r in m["recordings"]:
+        for k, v in (r.get("small_messages_left_out") or {}).items():
+            small[k] = small.get(k, 0) + v
+    if small:
+        L += ["", "Small messages left out because they look like typed keys (where they came "
+                  "from and how long they were, never what was in them):"]
+        L += [f"  {v} x {k}" for k, v in sorted(small.items())]
     L += ["", "What was replaced in what is kept:"]
     L += [f"  {v} x {k}" for k, v in sorted(m["replaced"].items())] or ["  nothing"]
     L += [f"  The instrument's serial number: {m['instrument_serial']}."]

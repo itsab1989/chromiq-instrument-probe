@@ -412,9 +412,13 @@ class _ProcRecorder:
                 except OSError as exc:
                     self.notes.append(f"{iface}: its unfinished file could not be deleted "
                                       f"({type(exc).__name__})")
+        # One USB hub (or interface) that could not be opened must not count as "the
+        # recorder stopped" for the others: a real PC has four root hubs. Only what
+        # really records is watched; what failed stays in the notes and the report.
         for iface in list(self.files):
-            if iface not in self.procs:
+            if iface not in live:
                 self.files.pop(iface)
+                self.procs.pop(iface, None)
         return live
 
     def stop(self) -> list:

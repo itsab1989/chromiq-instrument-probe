@@ -426,3 +426,58 @@ def test_check_runs_the_same_gate(tmp_path):
         for n in src.namelist():
             dst.writestr(n, w.pcap() if n.endswith(".pcap") else src.read(n))
     assert check.check_zip(str(bad), ids={})["problems"]
+
+
+# ---- after the second look -----------------------------------------------------------------
+
+def test_the_replug_is_asked_before_enter_with_the_reason(tmp_path):
+    from test_session_flow import ANSWERS_USB, make_env
+    from chromiq_probe import cli
+    inst = discovery.UsbDevice(VID, PID, "Spectro One", "Maker", address=(1, 3),
+                               port_path="1-2")
+
+    def rec(stem):
+        w = UsbmonWriter()
+        w.describe(3, VID, PID, EP)
+        w.bulk_out(3, 2, b"MEASURE")
+        return w
+    ui = Scripted(list(ANSWERS_USB))
+    cli.main(["--type", "handheld", "--short", "--folder", str(tmp_path), "--no-pause"],
+             ui=ui, env=make_env(make=rec, devices=[[], [inst]]))
+    t = ui.text()
+    ask = t.index("FIRST, so that the recording can identify your instrument")
+    assert ask < t.index("nothing of this instrument can be kept") \
+        < t.index("Press Enter to start recording") < t.index("RECORDING. Unplug")
+    assert t.count("FIRST, so that the recording") == 1     # it worked: not asked again
+
+
+def test_a_small_message_is_named_by_place_and_length_only(tmp_path):
+    """Also from the instrument's own endpoint: a keyboard that took over the address
+    would send on the same one, so the endpoint proves nothing."""
+    munki = struct.pack("<II", 1, 0x00010001)               # event, time
+    w = UsbPcapWriter()
+    w.describe(5, VID, PID, [(0x83, 3), (0x02, 2)])
+    w.bulk_out(5, 2, b"MEASURE")
+    for p in (munki, munki, KEYS[0], BITMAP[0]):
+        w.bulk_in(5, 0x83, p, xfer=XFER_INT)
+    zp, man, _st = make_zip(tmp_path, [("x", w)], sel())
+    want = {"endpoint 0x83, 8 bytes": 3, "endpoint 0x83, 17 bytes": 1}
+    assert man["recordings"][0]["small_messages_left_out"] == want
+    no_key_in(zp)
+    with zipfile.ZipFile(zp) as z:
+        assert "3 x endpoint 0x83, 8 bytes" in z.read("MANIFEST.txt").decode()
+        for n in z.namelist():
+            assert munki not in z.read(n) and munki.hex().encode() not in z.read(n)
+
+
+def test_one_dead_hub_does_not_end_the_recording_of_the_others(tmp_path):
+    prog = tmp_path / "rec.py"
+    prog.write_text("import sys, time\n"
+                    "if '1' in sys.argv[sys.argv.index('-d') + 1]: sys.exit(0)\n"
+                    "time.sleep(60)\n")
+    r = recorders.UsbPcapRecorder(str(prog), ["U1", "U2"], str(tmp_path))
+    r.startup_wait = 0.5
+    try:
+        assert r.start("b") == ["U2"] and r.alive()
+    finally:
+        r.stop()

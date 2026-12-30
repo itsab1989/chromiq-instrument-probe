@@ -70,7 +70,10 @@ and every attack is a test that checks the bytes of the zip.
   earlier block of the same session) must hold its complete USB description,
   it must not be a keyboard, a mouse, a disk or a hub, also when you chose it
   by mistake, and the record itself must not be damaged. Small messages that
-  look like typed keys are left out as well. An address where a keyboard was
+  look like typed keys are left out as well, even from your instrument: a
+  keyboard at its address would look the same. The zip then says how many, from
+  which endpoint and how long, never what was in them. Some instruments' button
+  messages, a ColorMunki's for example, are mostly lost that way. An address where a keyboard was
   seen once is not used again in that session. Whatever is unclear is left
   out, counted and explained in a plain sentence. When the recording cannot
   tell your instrument from another device with the same USB numbers, the
@@ -78,8 +81,8 @@ and every attack is a test that checks the bytes of the zip.
   told apart on Linux by the port your instrument is plugged into (only that
   one is kept), elsewhere neither is kept. Linux and macOS do not describe a
   device that was plugged in before the recording started: there the tool asks
-  you to plug your instrument in again once while the first block records.
-  Without that nothing is kept.
+  you, before the first block, to plug your instrument in again once while it
+  records. Without that nothing of it can be kept.
 - **Your router is not recorded.** If the address you choose is your router
   (the computer's way to the internet), or an instrument reached through it,
   the tool refuses it with a plain sentence. If the tool cannot identify your

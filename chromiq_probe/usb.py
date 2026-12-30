@@ -794,8 +794,10 @@ class UsbPlan:
                 # a stale address: a keyboard may sit here without having described itself.
                 # Everything shaped like typed keys is left out: a boot report, the same
                 # behind a report number, and a sparse 12 to 33 byte key bitmap. What could
-                # be lost: an instrument's own small messages of that shape; the block check
-                # says how many.
+                # be lost: an instrument's own small messages of that shape (a ColorMunki's
+                # button messages, for example). That the endpoint is the instrument's own is
+                # no proof: a keyboard at its address uses the same numbers (0x81 to 0x83).
+                # The block check says how many, the manifest also from where and how long.
                 if (ep & 0x80) and _xfer == 1 and _could_be_keys(payload):
                     return False, KEYS, None
             if epoch is not None:
@@ -877,7 +879,7 @@ def filter_usb_stream(linktype: int, open_records, selection: dict, sink=None,
     twice). sink(ts, data, device_index) receives each kept record in order."""
     plan = UsbPlan(linktype, open_records(), selection, follow)
     decide = plan.decider()
-    dropped, others = {}, {}
+    dropped, others, small = {}, {}, {}
     per_device = [0] * len(plan.devices)
     keep_idx = []
     epoch_at = {}
@@ -909,8 +911,13 @@ def filter_usb_stream(linktype: int, open_records, selection: dict, sink=None,
                 under_hub += 1
         else:
             dropped[reason] = dropped.get(reason, 0) + 1
+            if reason == KEYS:                   # where and how long, never what
+                _k, ep, _x, payload = record_info(linktype, d)
+                where = f"endpoint 0x{ep:02x}, {len(payload)} bytes"
+                small[where] = small.get(where, 0) + 1
     names = [d.get("name") or f"{d['vid']:04x}:{d['pid']:04x}" for d in plan.devices]
     return {"keep": keep_idx, "under_hub_address": under_hub, "dropped": dropped, "others": others,
+            "small_messages": small,
             "per_device": dict(zip(names, per_device)),
             "serials": sorted(set().union(*plan.serials.values())) if plan.serials else [],
             "serial": sorted(set().union(*plan.serials.values()))[0] if plan.serials else "",

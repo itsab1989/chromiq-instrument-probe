@@ -20,6 +20,13 @@ instrument's could reach the zip:
   more right before the zip is made.** Only what positively belongs to the
   chosen instrument passes. The question "keep it although there is no
   description?" is gone: such traffic is left out, and the tool says what to do.
+- **The price:** on Linux and a Mac you now have to plug the instrument in again
+  once while the first block records, or nothing of it is kept; the tool asks for
+  it before you start. Small messages that look like typed keys are left out, also
+  when they are the instrument's own (most button messages of a ColorMunki, for
+  example). The manifest says how many, from which endpoint and how long.
+- Fixed: on a computer with several USB hubs, one hub that could not be opened
+  made the tool say "the recorder stopped" and fail every block.
 - The texts now say plainly that a serial number inside the instrument's own
   messages may remain.
 
